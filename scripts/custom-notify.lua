@@ -154,7 +154,7 @@ end
 -- Built-in Handlers
 -- =========================================================================
 
--- 1. GLSL Scaler Toggle & Notification (Keys 2, 3, 4, 5)
+-- 1. GLSL Scaler Toggle & Notification (Keys F2, F3, F4)
 mp.register_script_message("custom-notify-scaler", function(name, path)
     local cur_shaders = mp.get_property_native("glsl-shaders") or {}
     local is_active = false
@@ -170,7 +170,7 @@ mp.register_script_message("custom-notify-scaler", function(name, path)
     -- Remove active VSR hardware filter if present
     mp.commandv("vf", "remove", "@vsr")
 
-    local SCALER_NAMES = { "NVScaler", "FSR", "SGSR", "CAS" }
+    local SCALER_NAMES = { "NVScaler", "FSR", "SGSR" }
     local new_shaders = {}
 
     if is_active then
@@ -201,6 +201,27 @@ mp.register_script_message("custom-notify-scaler", function(name, path)
         table.insert(new_shaders, path)
         mp.set_property_native("glsl-shaders", new_shaders)
         show_toast("UPSCALER", name, "cyan", 2.0)
+    end
+end)
+
+-- 1b. Independent GLSL Effect Toggle (Film Grain excluded, CRT, future shaders; Keys F6-F8)
+-- Does not touch scalers or other effects: only adds/removes this one shader.
+mp.register_script_message("custom-notify-effect", function(name, path)
+    local cur = mp.get_property_native("glsl-shaders") or {}
+    local stem = path:match("([^/\\]+)%.glsl$") or path
+    local out, was_active = {}, false
+    for _, s in ipairs(cur) do
+        if type(s) == "string" and s:match("%S") then
+            if s:find(stem, 1, true) then was_active = true else table.insert(out, s) end
+        end
+    end
+    if was_active then
+        mp.set_property_native("glsl-shaders", out)
+        show_toast(name, "OFF", "yellow", 1.8)
+    else
+        table.insert(out, path)
+        mp.set_property_native("glsl-shaders", out)
+        show_toast(name, "ON", "green", 2.0)
     end
 end)
 

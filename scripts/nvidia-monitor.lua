@@ -94,7 +94,6 @@ local UPSCALERS = {
     nis  = { "NVIDIA NIS",          "color_cyan" },
     fsr  = { "AMD FSR 1.0",         "color_cyan" },
     sgsr = { "Qualcomm SGSR",       "color_cyan" },
-    cas  = { "AMD CAS",             "color_cyan" },
     glsl = { "Custom GLSL",         "color_cyan" },
 }
 

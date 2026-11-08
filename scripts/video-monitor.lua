@@ -103,9 +103,9 @@ local function get_resolution_info()
     local vop_w = (vop and vop.w) and vop.w or src_w
     local vop_h = (vop and vop.h) and vop.h or src_h
 
-    -- Check neural & spatial GLSL upscalers (NIS, FSR, SGSR, CAS)
-    local shaders = mp.get_property_native("glsl-shaders") or {}
-    local has_shaders = #shaders > 0
+    -- Check neural & spatial GLSL upscalers (NIS, FSR, SGSR)
+    -- FilmGrain.glsl is NOT a scaler: scaler_shaders() ignores it
+    local has_shaders = #util.scaler_shaders() > 0
 
     if has_vsr and vop_h > src_h then
         out_w = vop_w
@@ -249,14 +249,36 @@ local function get_diagnostics_data()
         gamma_col = cfg.color_green
     end
 
-    -- AV1 Film Grain: only report what is known (stream is never inspected)
-    -- Stripped / OFF only when the native-FGS strip filter is active, otherwise N/A
-    local grain_str = "N/A"
+    -- Film Grain row: native AV1 FGS, GLSL grain, both, or N/A when nothing is active
+    --   AV1 FGS / AV1 FGS (Medium)   native grain present in the stream (strength shown when recognized)
+    --   Stripped / OFF          native grain present but removed by the strip filter
+    --   GLSL Medium             FilmGrain.glsl preset active
+    --   AV1 FGS (Light) + GLSL Heavy   both active
+    local grain_parts = {}
     local grain_col = cfg.color_gray
+
+    local fgs_tier = mp.get_property_native("user-data/av1-fgs-tier")
+    local has_native = type(fgs_tier) == "string" and fgs_tier ~= "" and fgs_tier ~= "None"
     if util.fgs_stripped() then
-        grain_str = "Stripped / OFF"
+        table.insert(grain_parts, "Stripped / OFF")
         grain_col = cfg.color_yellow
+    elseif has_native then
+        table.insert(grain_parts, (fgs_tier == "Present") and "AV1 FGS" or string.format("AV1 FGS (%s)", fgs_tier))
+        grain_col = cfg.color_green
     end
+
+    -- GLSL grain: the tag is only trusted while FilmGrain.glsl is really loaded
+    local glsl_tag = mp.get_property_native("user-data/film-grain-tag")
+    local glsl_active = false
+    for _, sh in ipairs(mp.get_property_native("glsl-shaders") or {}) do
+        if type(sh) == "string" and sh:find("FilmGrain", 1, true) then glsl_active = true break end
+    end
+    if glsl_active and type(glsl_tag) == "string" and glsl_tag:find("^GRAIN: ") then
+        table.insert(grain_parts, "GLSL " .. glsl_tag:gsub("^GRAIN: ", ""))
+        grain_col = cfg.color_green
+    end
+
+    local grain_str = (#grain_parts > 0) and table.concat(grain_parts, " + ") or "N/A"
 
     return {
         filename = filename,
@@ -345,4 +367,6 @@ mp.observe_property("pause", "bool", hud.request_redraw)
 mp.observe_property("vf", "native", hud.request_redraw)
 mp.observe_property("glsl-shaders", "native", hud.request_redraw)
 mp.observe_property("video-out-params", "native", hud.request_redraw)
+mp.observe_property("user-data/av1-fgs-tier", "native", hud.request_redraw)
+mp.observe_property("user-data/film-grain-tag", "native", hud.request_redraw)
 mp.observe_property("video-bitrate", "number", hud.request_redraw)

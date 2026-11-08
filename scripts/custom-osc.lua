@@ -136,7 +136,6 @@ local UPSCALER_BADGES = {
     nis  = { "NIS",     "color_cyan" },
     fsr  = { "FSR 1.0", "color_cyan" },
     sgsr = { "SGSR",    "color_cyan" },
-    cas  = { "CAS",     "color_cyan" },
     glsl = { "GLSL",    "color_cyan" },
 }
 

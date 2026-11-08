@@ -1,7 +1,7 @@
 -- =========================================================================
 -- MPV Dual-Engine Film Grain Controller
 -- Mode A: AV1 Bitstream Normative FGS Hardware Stripping (Key 'g')
--- Mode B: Universal Semi-Monochromatic GLSL Shader Grain (Key '6')
+-- Mode B: GLSL Film Grain Shader (Key 'F5')
 -- =========================================================================
 
 local mp = require("mp")
@@ -14,12 +14,13 @@ local grain_filter_label = "@filmgrain"
 local grain_filter_def = "@filmgrain:format=film-grain=no"
 local grain_shader_path = "~~/scalers/FilmGrain.glsl"
 
--- GLSL Semi-Monochromatic Grain Presets (Key '6')
+-- GLSL Film Grain Presets (Key 'F5')
+-- strength: intensity | size: grain size (px @1080p) | color: dye-grain ratio | flicker: exposure flicker
 local synthetic_presets = {
-    { id = "off",    name = "Off (Clean / Direct)", short = "OFF",    strength = 0.000 },
-    { id = "light",  name = "Light Grain",          short = "Light",  strength = 0.025 },
-    { id = "medium", name = "Medium Grain",         short = "Medium", strength = 0.045 },
-    { id = "heavy",  name = "Heavy Grain",          short = "Heavy",  strength = 0.075 }
+    { id = "off",    name = "Off (Clean / Direct)", short = "OFF",    strength = 0.000, size = 1.9, color = 0.28, flicker = 0.000 },
+    { id = "light",  name = "Film Grain Light", short = "Light",  strength = 0.032, size = 1.6, color = 0.22, flicker = 0.004 },
+    { id = "medium", name = "Film Grain Medium", short = "Medium", strength = 0.055, size = 1.9, color = 0.28, flicker = 0.008 },
+    { id = "heavy",  name = "Film Grain Heavy", short = "Heavy",  strength = 0.085, size = 2.5, color = 0.35, flicker = 0.012 }
 }
 
 local current_synth_idx = 1
@@ -84,38 +85,213 @@ local function scan_needles_in_data(data, needles)
     return false
 end
 
-local function inspect_av1_grain_profile()
+-- ---- AV1 Sequence Header parser -------------------------------------------
+-- film_grain_params_present (last flag of the Sequence Header OBU) tells whether the
+-- stream carries film grain synthesis data. It is read from the av1C / CodecPrivate
+-- config OBUs (MKV / MP4) or from an in-band Sequence Header after a Temporal Delimiter.
+
+local function read_bits(st, n)
+    local v = 0
+    for _ = 1, n do
+        local byte = st.s:byte(math.floor(st.bp / 8) + 1)
+        if not byte then st.err = true return 0 end
+        v = v * 2 + (math.floor(byte / 2 ^ (7 - st.bp % 8)) % 2)
+        st.bp = st.bp + 1
+    end
+    return v
+end
+
+-- Returns true / false (flag value) or nil (header could not be parsed)
+local function parse_seq_hdr_grain_flag(payload)
+    local st = { s = payload, bp = 0, err = false }
+    local function R(n) return read_bits(st, n) end
+
+    local profile = R(3)
+    R(1)                                   -- still_picture
+    local reduced = R(1)
+    local dm_present, buf_delay_len = 0, 0
+
+    if reduced == 1 then
+        R(5)                               -- seq_level_idx[0]
+    else
+        if R(1) == 1 then                  -- timing_info_present_flag
+            R(32); R(32)                   -- num_units_in_display_tick, time_scale
+            if R(1) == 1 then              -- equal_picture_interval -> uvlc
+                local lz = 0
+                while lz < 32 and R(1) == 0 and not st.err do lz = lz + 1 end
+                if lz < 32 then R(lz) end
+            end
+            dm_present = R(1)              -- decoder_model_info_present_flag
+            if dm_present == 1 then
+                buf_delay_len = R(5) + 1
+                R(32); R(5); R(5)
+            end
+        end
+        local idd = R(1)                   -- initial_display_delay_present_flag
+        local cnt = R(5) + 1
+        for _ = 1, cnt do
+            R(12)                          -- operating_point_idc
+            if R(5) > 7 then R(1) end      -- seq_level_idx / seq_tier
+            if dm_present == 1 and R(1) == 1 then
+                R(buf_delay_len); R(buf_delay_len); R(1)
+            end
+            if idd == 1 and R(1) == 1 then R(4) end
+        end
+    end
+
+    local fwb = R(4) + 1
+    local fhb = R(4) + 1
+    R(fwb); R(fhb)                         -- max_frame_width/height_minus_1
+    if reduced == 0 and R(1) == 1 then R(4); R(3) end   -- frame_id_numbers_present
+    R(3)                                   -- 128x128 SB, filter_intra, intra_edge_filter
+
+    if reduced == 0 then
+        R(4)                               -- interintra, masked, warped, dual_filter
+        local order_hint = R(1)
+        if order_hint == 1 then R(2) end   -- jnt_comp, ref_frame_mvs
+        local force_sct = 2
+        if R(1) == 0 then force_sct = R(1) end
+        if force_sct > 0 and R(1) == 0 then R(1) end
+        if order_hint == 1 then R(3) end   -- order_hint_bits_minus_1
+    end
+    R(3)                                   -- superres, cdef, restoration
+
+    -- color_config
+    local high = R(1)
+    local twelve = 0
+    if profile == 2 and high == 1 then twelve = R(1) end
+    local mono = 0
+    if profile ~= 1 then mono = R(1) end
+    local cp, tc, mc = 2, 2, 2
+    if R(1) == 1 then cp = R(8); tc = R(8); mc = R(8) end
+    if mono == 1 then
+        R(1)
+    elseif not (cp == 1 and tc == 13 and mc == 0) then
+        R(1)                               -- color_range
+        local sx, sy
+        if profile == 0 then sx, sy = 1, 1
+        elseif profile == 1 then sx, sy = 0, 0
+        elseif twelve == 1 then
+            sx = R(1); sy = (sx == 1) and R(1) or 0
+        else sx, sy = 1, 0 end
+        if sx == 1 and sy == 1 then R(2) end   -- chroma_sample_position
+    end
+    if mono == 0 then R(1) end             -- separate_uv_delta_q
+
+    local fg = R(1)                        -- film_grain_params_present
+    if st.err then return nil end
+    return fg == 1
+end
+
+local function obu_seq_hdr_at(data, i)
+    local b = data:byte(i)
+    if not b or math.floor(b / 8) % 16 ~= 1 then return nil end   -- not OBU_SEQUENCE_HEADER
+    if math.floor(b / 2) % 2 ~= 1 then return nil end             -- needs obu_has_size_field
+    i = i + 1 + (math.floor(b / 4) % 2)                           -- optional extension byte
+    local size, k = 0, 0
+    while k < 8 do                                                -- leb128
+        local c = data:byte(i + k)
+        if not c then return nil end
+        size = size + (c % 128) * 2 ^ (7 * k)
+        k = k + 1
+        if c < 128 then break end
+    end
+    local payload = data:sub(i + k, i + k + size - 1)
+    if #payload < size or size < 4 then return nil end
+    return parse_seq_hdr_grain_flag(payload)
+end
+
+-- Returns true / false / nil (undetermined) for "stream carries film grain data"
+local function find_fgs_flag(data)
+    -- Matroska CodecPrivate (ID 0x63A2) holding av1C: 0x81 + 3 bytes + config OBUs
+    local tag = string.char(0x63, 0xA2)
+    local pos = 1
+    while true do
+        local p = data:find(tag, pos, true)
+        if not p then break end
+        local sz = data:byte(p + 2)
+        if sz and sz >= 128 and data:byte(p + 3) == 0x81 and data:byte(p + 7) == 0x0A then
+            local r = obu_seq_hdr_at(data, p + 7)
+            if r ~= nil then return r end
+        end
+        pos = p + 1
+    end
+    -- MP4 / ISOBMFF 'av1C' box: 4 config bytes, then config OBUs
+    pos = 1
+    while true do
+        local p = data:find("av1C", pos, true)
+        if not p then break end
+        if data:byte(p + 8) == 0x0A then
+            local r = obu_seq_hdr_at(data, p + 8)
+            if r ~= nil then return r end
+        end
+        pos = p + 1
+    end
+    -- In-band: Temporal Delimiter (12 00) immediately followed by a Sequence Header
+    local p = data:find(string.char(0x12, 0x00, 0x0A), 1, true)
+    if p then return obu_seq_hdr_at(data, p + 2) end
+    return nil
+end
+
+-- Publishes detection result:
+--   tier "None"    no film grain data in the stream
+--   tier "Present" stream carries film grain synthesis data (strength unknown)
+--   tier "Light" / "Medium" / "Heavy"  present, and matching a known strength profile
+local function inspect_av1_grain_profile_impl()
     if not is_av1_stream() then
         av1_grain_info = { has_fgs = false, tier = "None", std_val = 0.0 }
         return
     end
 
     local path = tostring(mp.get_property("path") or "")
-    if path ~= "" and not path:find("^%a+://") then
-        local f = io.open(path, "rb")
-        if f then
-            local data = f:read(2097152)
-            f:close()
-            if data and #data >= 128 then
-                if scan_needles_in_data(data, NEEDLES_HEAVY) then
-                    av1_grain_info = { has_fgs = true, tier = "Heavy", std_val = 6.00 }
-                    return
-                elseif scan_needles_in_data(data, NEEDLES_MEDIUM) then
-                    av1_grain_info = { has_fgs = true, tier = "Medium", std_val = 3.80 }
-                    return
-                elseif scan_needles_in_data(data, NEEDLES_LIGHT) then
-                    av1_grain_info = { has_fgs = true, tier = "Light", std_val = 2.00 }
-                    return
-                end
-            end
-        end
+    if path == "" or path:find("^%a+://") then
+        av1_grain_info = { has_fgs = false, tier = "None", std_val = 0.0 }
+        return
     end
 
-    av1_grain_info = { has_fgs = false, tier = "None", std_val = 0.0 }
+    local f = io.open(path, "rb")
+    if not f then
+        av1_grain_info = { has_fgs = false, tier = "None", std_val = 0.0 }
+        return
+    end
+    local head = f:read(2097152) or ""
+    local tail
+    local size = f:seek("end")
+    if size and size > 4194304 then
+        f:seek("set", size - 1048576)
+        tail = f:read(1048576)
+    end
+    f:close()
+
+    local flag = find_fgs_flag(head)
+    if flag == nil and tail then flag = find_fgs_flag(tail) end
+
+    -- Optional tier refinement from known SVT-AV1 / grav1synth parameter signatures
+    local tier = nil
+    if #head >= 128 then
+        if scan_needles_in_data(head, NEEDLES_HEAVY) then tier = "Heavy"
+        elseif scan_needles_in_data(head, NEEDLES_MEDIUM) then tier = "Medium"
+        elseif scan_needles_in_data(head, NEEDLES_LIGHT) then tier = "Light" end
+    end
+
+    if flag == true then
+        av1_grain_info = { has_fgs = true, tier = tier or "Present", std_val = 0.0 }
+    elseif flag == nil and tier then
+        av1_grain_info = { has_fgs = true, tier = tier, std_val = 0.0 }   -- header unreadable: trust signature
+    else
+        av1_grain_info = { has_fgs = false, tier = "None", std_val = 0.0 }
+    end
+end
+
+-- Wrapper: scan the stream, then publish the native FGS tier for the HUDs
+-- ("None" | "Light" | "Medium" | "Heavy" in user-data/av1-fgs-tier)
+local function inspect_av1_grain_profile()
+    inspect_av1_grain_profile_impl()
+    mp.set_property_native("user-data/av1-fgs-tier", av1_grain_info.tier)
 end
 
 -- =========================================================================
--- Action 1: GLSL Synthetic Grain Presets (Key '6')
+-- Action 1: GLSL Synthetic Grain Presets (Key 'F5')
 -- =========================================================================
 
 local function apply_synthetic_preset(idx)
@@ -132,7 +308,9 @@ local function apply_synthetic_preset(idx)
         if not is_grain_shader_active() then
             mp.commandv("change-list", "glsl-shaders", "append", grain_shader_path)
         end
-        mp.set_property("glsl-shader-opts", string.format("FilmGrain/GrainStrength=%.4f", preset.strength))
+        mp.set_property("glsl-shader-opts", string.format(
+            "FilmGrain/GrainStrength=%.4f,FilmGrain/GrainSize=%.2f,FilmGrain/GrainColorRatio=%.2f,FilmGrain/Flicker=%.4f",
+            preset.strength, preset.size, preset.color, preset.flicker))
         mp.set_property_native("user-data/film-grain-tag", "GRAIN: " .. preset.short)
         toast("GLSL GRAIN", preset.name, "green", 2.0)
     end
@@ -184,6 +362,14 @@ mp.register_event("file-loaded", function()
     current_synth_idx = 1
     mp.set_property_native("user-data/film-grain-tag", "OFF")
     inspect_av1_grain_profile()
+end)
+
+-- Keep preset state in sync when the shader is removed elsewhere (Master Reset, VSR, etc.)
+mp.observe_property("glsl-shaders", "native", function()
+    if current_synth_idx ~= 1 and not is_grain_shader_active() then
+        current_synth_idx = 1
+        mp.set_property_native("user-data/film-grain-tag", "OFF")
+    end
 end)
 
 mp.register_script_message("toggle-av1-grain", toggle_av1_grain)

@@ -142,6 +142,13 @@ local function parse_keybindings()
                         local scaler_name = cmd:match("custom%-notify%-scaler%s+\"([^\"]+)\"") or "Shader"
                         add_item("scalers", "scaler_" .. scaler_name, format_key(key), comment or (scaler_name .. " Scaler"), cfg.color_cyan)
                         matched = true
+                    elseif cmd:find("custom%-notify%-effect") then
+                        local fx_name = cmd:match("custom%-notify%-effect%s+\"([^\"]+)\"") or "Shader Effect"
+                        add_item("scalers", "fx_" .. fx_name, format_key(key), comment or fx_name, cfg.color_green)
+                        matched = true
+                    elseif cmd:find("pixelart%-toggle") then
+                        add_item("scalers", "pixelart", format_key(key), comment or "Pixel Art Mode (Nearest + Integer)", cfg.color_yellow)
+                        matched = true
                     elseif cmd:find("autohdr%-toggle") then
                         add_item("scalers", "hdr", format_key(key), comment or "RTX Video True HDR", cfg.color_green)
                         matched = true
@@ -219,7 +226,7 @@ local function parse_keybindings()
                         add_item("geometry", "zoom", "[Wheel] / [Ctrl + / -]", comment or "Smooth Zoom In / Out", cfg.color_cyan)
                         matched = true
                     elseif cmd:find("custom%-notify%-reset%-geo") then
-                        add_item("geometry", "geo_rst", "[Mid-Click] / [BS]", comment or "Reset Geometry (100% Center)", cfg.color_yellow)
+                        add_item("geometry", "geo_rst", "[Mid-Click] / [Ctrl+BS]", comment or "Reset Geometry (100% Center)", cfg.color_yellow)
                         matched = true
                     elseif cmd:find("video%-pan") then
                         add_item("geometry", "pan", "[Alt + Arrows]", comment or "Pan Viewport (X / Y)", cfg.color_white)
@@ -380,7 +387,7 @@ local function draw_hud()
     glass.draw(overlay, cfg, {
         d = d, scale = scale,
         title = "KEYBINDINGS CHEATSHEET",
-        subtitle = "NVIDIA Dark Glass Suite • Press [F1], [?], or [ESC] to Close",
+        subtitle = "NVIDIA Dark Glass Suite • Press [?] or [ESC] to Close",
         sections = {},
         width = 860,
         anchor = "top-center",
@@ -440,7 +447,6 @@ mp.register_script_message("toggle-keybinds-hud", toggle_hud)
 mp.register_script_message("show-keybinds-hud", show_hud)
 mp.register_script_message("hide-keybinds-hud", hide_hud)
 
-mp.add_forced_key_binding("F1", "toggle-keybinds-f1", toggle_hud)
 mp.add_forced_key_binding("?", "toggle-keybinds-question", toggle_hud)
 
 mp.observe_property("osd-dimensions", "native", function()

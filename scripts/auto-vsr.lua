@@ -115,8 +115,15 @@ local function toggle_vsr(silent_rescale)
     -- Remove any existing VSR filters before re-applying
     remove_vsr_filter()
 
-    -- Clear any active GLSL shader to prevent conflicts
-    mp.set_property("glsl-shaders", "")
+    -- Clear active GLSL *scalers* to prevent conflicts (grain / CRT effects are kept)
+    local kept = {}
+    for _, sh in ipairs(mp.get_property_native("glsl-shaders") or {}) do
+        if type(sh) == "string" and sh:match("%S")
+            and not (sh:find("NVScaler", 1, true) or sh:find("FSR", 1, true) or sh:find("SGSR", 1, true)) then
+            table.insert(kept, sh)
+        end
+    end
+    mp.set_property_native("glsl-shaders", kept)
 
     -- 4. Validate pixel format. If format is unsupported or software decoded, insert format filter
     local hw_pix = mp.get_property_native("video-params/hw-pixelformat")

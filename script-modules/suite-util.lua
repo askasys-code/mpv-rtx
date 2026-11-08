@@ -162,25 +162,30 @@ function M.dynamic_range_kind(peak_threshold)
     return "sdr"
 end
 
--- Returns "vsr" | "nis" | "fsr" | "sgsr" | "cas" | "glsl" | nil (nil = native scaler)
-function M.upscaler_kind()
-    if M.has_vsr() then return "vsr" end
-
-    -- Filter out empty string tokens (e.g. when glsl-shaders="" is set on image opening)
+-- Active GLSL shaders that actually scale/sharpen the image.
+-- Empty tokens and the FilmGrain shader are ignored: grain is not an upscaler.
+function M.scaler_shaders()
     local raw_shaders = mp.get_property_native("glsl-shaders") or {}
     local shaders = {}
     for _, s in ipairs(raw_shaders) do
-        if type(s) == "string" and s:match("%S") then
+        if type(s) == "string" and s:match("%S") and not s:find("FilmGrain", 1, true) then
             table.insert(shaders, s)
         end
     end
+    return shaders
+end
+
+-- Returns "vsr" | "nis" | "fsr" | "sgsr" | "glsl" | nil (nil = native scaler)
+function M.upscaler_kind()
+    if M.has_vsr() then return "vsr" end
+
+    local shaders = M.scaler_shaders()
 
     if #shaders > 0 then
         for _, s in ipairs(shaders) do
             if s:find("NVScaler") then return "nis" end
             if s:find("FSR") then return "fsr" end
             if s:find("SGSR") then return "sgsr" end
-            if s:find("CAS") then return "cas" end
         end
         return "glsl"
     end
