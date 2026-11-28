@@ -6,12 +6,12 @@
   <a href="#-the-nvidia-dark-glass-aesthetic"><img src="https://img.shields.io/badge/Design-NVIDIA_Dark_Glass-0A0A0A?style=for-the-badge&logo=materialdesign&logoColor=00E676" alt="Aesthetics"></a>
 </p>
 
-A videophile-grade mpv setup for Direct3D 11 and NVIDIA RTX, built on `vo=gpu-next`: zero-copy hardware decoding, judder-free pacing, RTX AI upscaling, a manual film grain controller, a CRT effect, a pixel art mode, diagnostic HUDs and a glassmorphism UI, all drawn as vector ASS overlays.
+A videophile-grade mpv setup for Direct3D 11 and NVIDIA RTX, built on `vo=gpu-next`: zero-copy hardware decoding, judder-free pacing, RTX AI upscaling, a manual film grain controller, a 3-tier CRT effect, handheld LCD, aged VHS and retro Bayer dither shaders, a pixel art mode, diagnostic HUDs and a glassmorphism UI, all drawn as vector ASS overlays.
 
 <img width="3840" height="2160" alt="{05C12C6A-CC41-4814-91DD-260965ACBEE2}" src="https://github.com/user-attachments/assets/6f099302-a57b-4195-869b-371b57f223be" />
 
 ## 📑 Contents
-[Aesthetic](#-the-nvidia-dark-glass-aesthetic) · [Engine](#-core-engine) · [Upscaling](#-upscaling--hdr) · [Film Grain](#-film-grain-controller) · [CRT](#-crt-effect-f6) · [Pixel Art](#-pixel-art-mode-f9) · [HUDs](#-diagnostic-huds) · [OSC](#-bottom-bar-osc) · [Clip Maker](#-clip-maker-e) · [Shortcuts](#️-shortcuts) · [Install](#-installation) · [Structure](#-file-structure)
+[Aesthetic](#-the-nvidia-dark-glass-aesthetic) · [Engine](#-core-engine) · [Upscaling](#-upscaling--hdr) · [Film Grain](#-film-grain-controller) · [CRT](#-crt-effect-f6-f8) · [Pixel Art](#-pixel-art-mode-f9) · [Retro & LCD](#-retro--handheld-effects-f10-f12) · [HUDs](#-diagnostic-huds) · [OSC](#-bottom-bar-osc) · [Clip Maker](#-clip-maker-e) · [Shortcuts](#️-shortcuts) · [Install](#-installation) · [Structure](#-file-structure)
 
 ## 💎 The NVIDIA Dark Glass Aesthetic
 
@@ -33,14 +33,15 @@ A videophile-grade mpv setup for Direct3D 11 and NVIDIA RTX, built on `vo=gpu-ne
 | Key | Engine | Notes |
 | :---: | :--- | :--- |
 | **`F1`** | NVIDIA RTX VSR | Tensor-core AI upscaling up to 4x (`Alt+F1` re-scales after a resize) |
-| **`F2`** | NVIDIA NIS | Adaptive sharpening and upscaling shader |
-| **`F3`** | AMD FSR 1.0 | EASU + RCAS |
-| **`F4`** | Qualcomm SGSR | Single-pass edge-aware shader |
+| **`F2`** | NVIDIA NIS | Adaptive sharpening and upscaling shader (`LUMA` + `RGB` passes) |
+| **`F3`** | AMD FSR 1.0 | EASU + RCAS (`LUMA` + `RGB` passes, NaN-safe limits) |
+| **`F4`** | Qualcomm SGSR | Direction-aware spatial shader (`LUMA` + `RGB` passes) |
 | **`h`** | RTX True HDR | SDR → HDR10 (PQ), with native-HDR protection |
 | **`Backspace`** | Master reset | Clears shaders, VSR/HDR, grain, audio filters and geometry |
 
-* Scalers are mutually exclusive; grain and CRT effects are kept when switching scaler or enabling VSR.
-* `F5`–`F9` are covered below. `F7` and `F8` are reserved for future shaders.
+* **RTX True HDR compatibility**: `NVScaler.glsl`, `FSR.glsl`, and `SGSR.glsl` include dedicated `RGB` hook passes alongside their fast `LUMA` path, so all spatial upscalers continue to work when RTX True HDR outputs 10-bit `x2bgr10` RGB frames.
+* Scalers are mutually exclusive; grain, CRT, and retro/handheld effects are kept when switching scaler or enabling VSR.
+* `F5`–`F12` are covered below.
 
 ## 🎞️ Film Grain Controller
 
@@ -59,21 +60,36 @@ Fully manual dual-engine grain pipeline: dedicated hardware control for AV1 bits
 * **Independent from debanding**: does not hijack or reset your `deband` settings.
 * Tune `GrainStrength`, `GrainSize`, `GrainColorRatio` and `Flicker` in `FilmGrain.glsl`, or the preset table in `film-grain.lua`.
 
-## 📺 CRT Effect (`F6`)
+## 📺 CRT Effect (`F6`-`F8`)
 
-A single-pass CRT shader (`CRT.glsl`) toggled independently of scalers and grain:
+A 3-tier physically-tuned CRT suite (`crt.lua` + `CRT.glsl`) toggled independently of scalers and grain:
 
-* **Scanlines** locked to the source line count (capped by `MaxLines`, 480 by default), with beam thickness growing with brightness.
-* **RGB aperture grille**, analog horizontal softness, cylindrical curvature and vignette.
-* Fades out automatically when there are too few display pixels per source line, so it is meant for low-resolution content upscaled to a larger screen.
-* Every parameter is exposed at the top of `CRT.glsl`.
+| Key | Preset | Profile |
+| :---: | :--- | :--- |
+| **`F6`** | CRT High-Res (PVM) | 480p progressive Sony PVM / Trinitron style, fine aperture grille, clean RGB bandwidth |
+| **`F7`** | CRT Medium-Res | 360-line 90s dot shadow mask, S-Video bandwidth, subtle interlace shimmer |
+| **`F8`** | CRT Low-Res (TV) | 240p consumer TV, slot mask, composite/RF chroma bleed and analog ringing |
+
+* **Physical tube modeling**: brightness-dependent beam (`BeamMin`/`BeamMax`), `MaskType` (`0` aperture grille / `1` slot mask / `2` dot shadow mask), `MaskBloom`, `ChromaBlur`, analog `Ringing`, `Interlace`, radial `Convergence`, dual-lobe Vogel-disk `Bloom`, SDF `Corner` & `EdgeShadow`, inner `BezelReflection`, `CRTGamma`, `soft_clip` highlight roll-off, and OLED-safe `GlassTint`.
+* Pressing another CRT key switches preset directly; pressing the active key turns CRT off.
+* Fades out scanlines/mask automatically when there are too few display pixels per source line.
 
 ## 🕹️ Pixel Art Mode (`F9`)
 
 Cycles `Off` → `Nearest + Integer scale` → `Nearest + Fit window` → `Off`.
 
 * **Integer scale** uses the largest whole-number zoom that fits the window, for perfectly even pixels, and re-snaps when you resize.
-* Smoothing upscalers (VSR, NIS, FSR, SGSR) are disabled while the mode is active. Master reset ends it.
+* Smoothing upscalers (VSR, NIS, FSR, SGSR) are disabled while the mode is active, while aesthetic effects (`CRT`, `LCD`, `RetroDither`) stack cleanly. Master reset ends it.
+
+## 🧩 Retro & Handheld Effects (`F10`-`F12`)
+
+Independent aesthetic hardware shaders toggled cleanly via `custom-notify-effect` (stackable with each other, `CRT`, and `Pixel Art`):
+
+| Key | Shader | Description |
+| :---: | :--- | :--- |
+| **`F10`** | **Handheld LCD** (`LCD.glsl`) | Physical dot-matrix TFT (`OUTPUT` hook): black-matrix rounded RGB subpixel triads, `SubpixelHighlight` bleed, row-polarity `InversionShimmer`, 3×3 handheld TFT color matrix, protective `LensSheen`, recessed SDF bezel AO/reflection, `soft_clip`, and optional Game Boy DMG olive mode with 2-layer parallax drop-shadow (`DmgMode`). |
+| **`F11`** | **Analog VHS** (`VHS.glsl`) | Aged magnetic tape (`MAIN` hook): NTSC YIQ asymmetric bandwidth (~240 TVL luma / ~40 TVL chroma + Y/C lag & 1H droop), VCR EQ overshoot, RF ghost echo, low-frequency YIQ chroma noise + RF snow, thin 1-line oxide dropout specks, and worn borders on all 4 sides (top tension flagging/fraying, bottom head-switching tear, sync-locked ragged left/right edges). |
+| **`F12`** | **Retro Dither** (`RetroDither.glsl`) | Hardware color quantization & exact recursive 8×8 ordered Bayer dither (`MAIN` hook): supports `RGB555` (15-bit), `RGB444` (12-bit), `RGB333` (9-bit), and `RGB222` (6-bit) levels with adaptive virtual grid height (`MaxGridHeight`) and OLED-safe true blacks. |
 
 ## 📊 Diagnostic HUDs
 
@@ -102,10 +118,11 @@ Cycles `Off` → `Nearest + Integer scale` → `Nearest + Fit window` → `Off`.
 | :---: | :--- |
 | `F1`–`F4` | RTX VSR · NIS · FSR 1.0 · SGSR |
 | `F5` · `g` | Cycle GLSL film grain presets · toggle native AV1 FGS |
-| `F6` | CRT effect |
-| `F7` · `F8` | Reserved for future shaders |
+| `F6`–`F8` | CRT High-Res (PVM) · CRT Medium-Res · CRT Low-Res (TV) |
 | `F9` | Pixel art mode |
+| `F10`–`F12` | Handheld LCD · Analog VHS · Retro Bayer Dither |
 | `h` | RTX True HDR |
+| `f` | Toggle fullscreen |
 | `Backspace` | Master reset |
 | `n` · `i` · `a` · `TAB` | NVIDIA / Video / Audio monitors · both video monitors |
 | `m` · `M` | Toggle frame pacing (`m`) · mute audio (`M` / Shift+M) |
@@ -123,13 +140,12 @@ Cycles `Off` → `Nearest + Integer scale` → `Nearest + Fit window` → `Off`.
 3. Launch mpv. Press `?` to see every shortcut.
 
 ## 📂 File Structure
-
 ```
 mpv/
 ├── mpv.conf · input.conf · fonts.conf
 ├── configs/          # file-extension lists
-├── scalers/          # NVScaler, FSR, SGSR (scalers) · FilmGrain, CRT (effects) (.glsl)
-├── scripts/          # OSC, monitors, film-grain, pixel-art, clip-maker, keybinds-hud, auto-hdr, auto-vsr, notify
+├── scalers/          # NVScaler, FSR, SGSR (scalers) · FilmGrain, CRT, LCD, VHS, RetroDither (effects) (.glsl)
+├── scripts/          # OSC, monitors, film-grain, crt, pixel-art, clip-maker, keybinds-hud, auto-hdr, auto-vsr, notify
 └── script-modules/   # dark-glass (theme), glass-card (rendering), suite-util (shared helpers)
 ```
 
@@ -137,5 +153,5 @@ mpv/
 
 * **Core player:** [mpv](https://mpv.io), copyright mpv developers.
 * **Shaders:** NVIDIA NIS (NVIDIA), FidelityFX FSR (AMD), Snapdragon GSR (Qualcomm); GLSL ports by [agyild](https://github.com/agyild/mpv-shaders).
-* **Suite:** built and maintained by [askasys-code](https://github.com/askasys-code).
+* **Suite & Custom Shaders:** built and maintained by [askasys-code](https://github.com/askasys-code).
 * **License:** [MIT](LICENSE).
