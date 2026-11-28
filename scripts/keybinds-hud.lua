@@ -146,6 +146,13 @@ local function parse_keybindings()
                         local fx_name = cmd:match("custom%-notify%-effect%s+\"([^\"]+)\"") or "Shader Effect"
                         add_item("scalers", "fx_" .. fx_name, format_key(key), comment or fx_name, cfg.color_green)
                         matched = true
+                    elseif cmd:find("crt%-toggle") then
+                        local variant = cmd:match("crt%-toggle%s+\"?(%w+)")
+                        local crt_label = (variant == "low") and "CRT Low-Res (240 lines, chunky pixels)"
+                                       or (variant == "med") and "CRT Medium-Res (360 lines, shadow mask)"
+                                       or "CRT High-Res (480 lines)"
+                        add_item("scalers", "crt_" .. tostring(variant), format_key(key), comment or crt_label, cfg.color_green)
+                        matched = true
                     elseif cmd:find("pixelart%-toggle") then
                         add_item("scalers", "pixelart", format_key(key), comment or "Pixel Art Mode (Nearest + Integer)", cfg.color_yellow)
                         matched = true

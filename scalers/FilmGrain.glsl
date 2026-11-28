@@ -107,7 +107,11 @@ vec4 hook() {
     float hi    = 1.0 - 0.45 * smoothstep(0.80, 1.0, luma);
     float amp   = black * (0.45 + 0.55 * mid) * hi;
 
-    color.rgb += g * GrainStrength * amp;
+    // Resolution compensation: sharper / upscaled frames (e.g. 2160p) make grain look
+    // stronger, so intensity is reduced as the frame gets taller than 1080p
+    float res_comp = 1.0 / pow(max(HOOKED_size.y / 1080.0, 1.0), 0.75);
+
+    color.rgb += g * GrainStrength * amp * res_comp;
 
     // Optional exposure flicker (one value per frame)
     color.rgb *= 1.0 + Flicker * (random * 2.0 - 1.0);

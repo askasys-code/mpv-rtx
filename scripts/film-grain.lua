@@ -18,9 +18,9 @@ local grain_shader_path = "~~/scalers/FilmGrain.glsl"
 -- strength: intensity | size: grain size (px @1080p) | color: dye-grain ratio | flicker: exposure flicker
 local synthetic_presets = {
     { id = "off",    name = "Off (Clean / Direct)", short = "OFF",    strength = 0.000, size = 1.9, color = 0.28, flicker = 0.000 },
-    { id = "light",  name = "Film Grain Light", short = "Light",  strength = 0.032, size = 1.6, color = 0.22, flicker = 0.004 },
-    { id = "medium", name = "Film Grain Medium", short = "Medium", strength = 0.055, size = 1.9, color = 0.28, flicker = 0.008 },
-    { id = "heavy",  name = "Film Grain Heavy", short = "Heavy",  strength = 0.085, size = 2.5, color = 0.35, flicker = 0.012 }
+    { id = "light",  name = "Film Grain Light",     short = "Light",  strength = 0.008, size = 1.3, color = 0.10, flicker = 0.000 },
+    { id = "medium", name = "Film Grain Medium",    short = "Medium", strength = 0.016, size = 1.5, color = 0.15, flicker = 0.002 },
+    { id = "heavy",  name = "Film Grain Heavy",     short = "Heavy",  strength = 0.030, size = 1.9, color = 0.22, flicker = 0.004 }
 }
 
 local current_synth_idx = 1
@@ -308,9 +308,12 @@ local function apply_synthetic_preset(idx)
         if not is_grain_shader_active() then
             mp.commandv("change-list", "glsl-shaders", "append", grain_shader_path)
         end
-        mp.set_property("glsl-shader-opts", string.format(
-            "FilmGrain/GrainStrength=%.4f,FilmGrain/GrainSize=%.2f,FilmGrain/GrainColorRatio=%.2f,FilmGrain/Flicker=%.4f",
-            preset.strength, preset.size, preset.color, preset.flicker))
+        util.set_shader_opts("FilmGrain", {
+            GrainStrength   = string.format("%.4f", preset.strength),
+            GrainSize       = string.format("%.2f", preset.size),
+            GrainColorRatio = string.format("%.2f", preset.color),
+            Flicker         = string.format("%.4f", preset.flicker),
+        })
         mp.set_property_native("user-data/film-grain-tag", "GRAIN: " .. preset.short)
         toast("GLSL GRAIN", preset.name, "green", 2.0)
     end

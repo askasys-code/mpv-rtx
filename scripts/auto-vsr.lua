@@ -138,6 +138,12 @@ local function toggle_vsr(silent_rescale)
     local filter_cmd = string.format("%s:d3d11vpp=scaling-mode=nvidia:scale=%.2f", vsr_label, scale)
     mp.commandv("vf", "append", filter_cmd)
 
+    -- 6. VSR always first
+    if util.vf_has("@truehdr") then
+        util.vf_remove("@truehdr", "@truehdr_fmt")
+        mp.commandv("vf", "append", "@truehdr:d3d11vpp=nvidia-true-hdr")
+    end
+
     local out_w = math.floor((raw_w or video_w) * scale)
     local out_h = math.floor((raw_h or video_h) * scale)
     local status_title = silent_rescale and "NVIDIA RTX VSR (RESCALED)" or "NVIDIA RTX VSR"

@@ -168,7 +168,12 @@ function M.scaler_shaders()
     local raw_shaders = mp.get_property_native("glsl-shaders") or {}
     local shaders = {}
     for _, s in ipairs(raw_shaders) do
-        if type(s) == "string" and s:match("%S") and not s:find("FilmGrain", 1, true) then
+        if type(s) == "string" and s:match("%S")
+            and not s:find("FilmGrain", 1, true)
+            and not s:find("CRT", 1, true)
+            and not s:find("LCD", 1, true)
+            and not s:find("VHS", 1, true)
+            and not s:find("RetroDither", 1, true) then
             table.insert(shaders, s)
         end
     end
@@ -269,6 +274,25 @@ function M.monitor(o)
     end)
 
     return hud
+end
+
+-- Sets shader params for one shader without wiping the params of the others.
+-- prefix = shader file name without extension (e.g. "CRT", "FilmGrain")
+function M.set_shader_opts(prefix, values)
+    local cur = mp.get_property_native("glsl-shader-opts")
+    local out = {}
+    if type(cur) == "table" then
+        local pre = prefix .. "/"
+        for k, v in pairs(cur) do
+            local key, val = k, v
+            if type(k) == "number" and type(v) == "string" then
+                key, val = v:match("^([^=]+)=(.*)$")
+            end
+            if type(key) == "string" and key:sub(1, #pre) ~= pre then out[key] = tostring(val) end
+        end
+    end
+    for k, v in pairs(values) do out[prefix .. "/" .. k] = tostring(v) end
+    mp.set_property_native("glsl-shader-opts", out)
 end
 
 return M
