@@ -6,19 +6,19 @@
   <a href="#-the-nvidia-dark-glass-aesthetic"><img src="https://img.shields.io/badge/Design-NVIDIA_Dark_Glass-0A0A0A?style=for-the-badge&logo=materialdesign&logoColor=00E676" alt="Aesthetics"></a>
 </p>
 
-A videophile-grade mpv setup for Direct3D 11 and NVIDIA RTX, built on `vo=gpu-next`: zero-copy hardware decoding, judder-free pacing, RTX AI upscaling, a manual film grain controller, a 3-tier CRT effect, handheld LCD, aged VHS and retro Bayer dither shaders, a pixel art mode, diagnostic HUDs and a glassmorphism UI, all drawn as vector ASS overlays.
+A videophile-grade mpv suite for Direct3D 11 and NVIDIA RTX, built on `vo=gpu-next`: zero-copy hardware decoding, judder-free pacing, RTX AI upscaling & True HDR, a manual film grain controller, a 3-tier CRT effect, handheld LCD, aged VHS and retro Bayer dither shaders, a pixel art mode, a full-window Audio Player with live FFT spectrum & synced lyrics, a cursor-centric Image Viewer with EXIF inspector, an Optical Disc / ISO hub, diagnostic HUDs, and a glassmorphism UI — all drawn as vector ASS overlays.
 
 <img width="3840" height="2160" alt="{05C12C6A-CC41-4814-91DD-260965ACBEE2}" src="https://github.com/user-attachments/assets/6f099302-a57b-4195-869b-371b57f223be" />
 
 ## 📑 Contents
-[Aesthetic](#-the-nvidia-dark-glass-aesthetic) · [Engine](#-core-engine) · [Upscaling](#-upscaling--hdr) · [Film Grain](#-film-grain-controller) · [CRT](#-crt-effect-f6-f8) · [Pixel Art](#-pixel-art-mode-f9) · [Retro & LCD](#-retro--handheld-effects-f10-f12) · [HUDs](#-diagnostic-huds) · [OSC](#-bottom-bar-osc) · [Clip Maker](#-clip-maker-e) · [Shortcuts](#️-shortcuts) · [Install](#-installation) · [Structure](#-file-structure)
+[Aesthetic](#-the-nvidia-dark-glass-aesthetic) · [Engine](#-core-engine) · [Upscaling](#-upscaling--hdr) · [Film Grain](#-film-grain-controller) · [CRT](#-crt-effect-f6-f8) · [Pixel Art](#-pixel-art-mode-f9) · [Retro & LCD](#-retro--handheld-effects-f10-f12) · [Audio Player](#-studio-audio-player--lyrics-a-c) · [Image Viewer](#-image-viewer--exif-inspector-x) · [Disc & ISO Hub](#-optical-disc--iso-hub-ctrld) · [HUDs](#-diagnostic-huds) · [OSC](#-bottom-bar-osc) · [Clip Maker](#-clip-maker-e) · [Shortcuts](#️-shortcuts) · [Install](#-installation) · [Structure](#-file-structure)
 
 ## 💎 The NVIDIA Dark Glass Aesthetic
 
-* **Obsidian glass cards** (`#0A0A0A`, ~80% opacity): readable over any video.
-* **NVIDIA green** (`#00E676`) accents and **RivaTuner cyan** (`#00E5FF`) readouts.
+* **Obsidian glass cards** (`#0A0A0A`, ~80% opacity): readable over any video, artwork, or photo.
+* **NVIDIA green** (`#00E676`) accents and **RivaTuner cyan** (`#00E5FF`) readouts, paired with `IBM Plex Sans JP` typography (`~~/fonts`).
 * **OLED pure black** letterboxing (`#000000`).
-* **Anti-collision docking**: toasts move out of the way of active HUDs.
+* **Anti-collision docking**: toasts automatically reposition around active HUDs (bottom-center over the compact Sound Monitor, left-column below the Speaker Matrix in Full Audio Player mode).
 * **DPI-aware scaling** from 1080p to 4K and ultra-wide.
 
 ## ⚡ Core Engine
@@ -26,7 +26,7 @@ A videophile-grade mpv setup for Direct3D 11 and NVIDIA RTX, built on `vo=gpu-ne
 * **Direct3D 11 flip presentation** with automatic color space detection and Windows HDR passthrough.
 * **Zero-copy decoding** (`hwdec=d3d11va`): AV1 10-bit, HEVC, H.264, VP9.
 * **Judder-free pacing**: `display-resample` + `oversample` + interpolation, 60 Hz to 240 Hz+.
-* **Clean scaling**: Lanczos with clamp and anti-ringing; dedicated fast `[IMAGE]` profile for photos.
+* **Dedicated media profiles** (`configs/mpv_file_extensions.conf`): Lanczos with clamp & anti-ringing for video; pure black canvas for audio; fast `spline36`/`mitchell`, `hwdec=no`, `interpolation=no`, and `icc-profile-auto=yes` for high-resolution still images.
 
 ## 🚀 Upscaling & HDR
 
@@ -37,11 +37,11 @@ A videophile-grade mpv setup for Direct3D 11 and NVIDIA RTX, built on `vo=gpu-ne
 | **`F3`** | AMD FSR 1.0 | EASU + RCAS (`LUMA` + `RGB` passes, NaN-safe limits) |
 | **`F4`** | Qualcomm SGSR | Direction-aware spatial shader (`LUMA` + `RGB` passes) |
 | **`h`** | RTX True HDR | SDR → HDR10 (PQ), with native-HDR protection |
+| **`Alt+v`** | Horizontal Mirror | Rotation-aware GPU flip (`HFlip.glsl`), compatible with HW decode, VSR, True HDR & alpha PNGs |
 | **`Backspace`** | Master reset | Clears shaders, VSR/HDR, grain, audio filters and geometry |
 
 * **RTX True HDR compatibility**: `NVScaler.glsl`, `FSR.glsl`, and `SGSR.glsl` include dedicated `RGB` hook passes alongside their fast `LUMA` path, so all spatial upscalers continue to work when RTX True HDR outputs 10-bit `x2bgr10` RGB frames.
 * Scalers are mutually exclusive; grain, CRT, and retro/handheld effects are kept when switching scaler or enabling VSR.
-* `F5`–`F12` are covered below.
 
 ## 🎞️ Film Grain Controller
 
@@ -91,19 +91,49 @@ Independent aesthetic hardware shaders toggled cleanly via `custom-notify-effect
 | **`F11`** | **Analog VHS** (`VHS.glsl`) | Aged magnetic tape (`MAIN` hook): NTSC YIQ asymmetric bandwidth (~240 TVL luma / ~40 TVL chroma + Y/C lag & 1H droop), VCR EQ overshoot, RF ghost echo, low-frequency YIQ chroma noise + RF snow, thin 1-line oxide dropout specks, and worn borders on all 4 sides (top tension flagging/fraying, bottom head-switching tear, sync-locked ragged left/right edges). |
 | **`F12`** | **Retro Dither** (`RetroDither.glsl`) | Hardware color quantization & exact recursive 8×8 ordered Bayer dither (`MAIN` hook): supports `RGB555` (15-bit), `RGB444` (12-bit), `RGB333` (9-bit), and `RGB222` (6-bit) levels with adaptive virtual grid height (`MaxGridHeight`) and OLED-safe true blacks. |
 
+## 🎵 Studio Audio Player & Lyrics (`a`, `c`)
+
+Unified audio experience in `sound-monitor.lua` that adapts automatically to the loaded media:
+
+* **Full-Window Audio Player**: opens automatically on pure audio and album-art files, docked seamlessly above the pinned bottom bar (`custom-osc.lua`) with cover art, 7.1 speaker matrix, signal/stream telemetry, and self-contained video key/filter protection.
+* **Live FFT Spectrum Analyzer (`c`)**: zero-stutter single-init `lavfi-complex` `showfreqs` bar analyzer in NVIDIA Green. Pressing `c` toggles between Spectrum + Artwork and Artwork-only; pressing `a` switches between the Full Player HUD and Ambient Blurred Fullscreen Artwork.
+* **Zero-Dependency Lyrics Engine**: automatically parses embedded tags (`LYRICS`, `SYNCEDLYRICS`, `SYLT`, `USLT`), binary MP3 ID3v2 `SYLT` frames, and sidecar `.lrc` files—including Enhanced LRC word-by-word karaoke sweep (`<mm:ss.xx>`) at 20 FPS—while suppressing duplicate native `.lrc` subtitles.
+* **Unified Audiophile DSP (`A`, `b`, `B`)**: single-graph `af` pipeline with 85ms skip-debounce for Headphone DSP presets (`A`: 7.1 Spatial Expander, BS2B Crossfeed, Stereo Widener, Night Mode), zero-clipping Bass Boost (`b`: `+4/+7/+10 dB` with headroom attenuation), and native-aware Channel Soloing (`B`, `Ctrl+1-5,0`).
+* **Compact Video HUD (`a`)**: when playing video, pressing `a` toggles the compact top-center Audio Monitor card.
+
+## 🖼️ Image Viewer & EXIF Inspector (`x`)
+
+Dedicated photo & artwork workflow in `image-viewer.lua`:
+
+* **Cursor-Centric Zoom & Smart Pan**: `Wheel` / `Ctrl+Wheel` / `Ctrl++/-` zoom toward the cursor (`0.10x`–`32.0x`) with automatic pan bounds clamping. Left-click dragging pans smoothly when zoomed past the window, or drags the window when fit.
+* **Dedicated Gallery Bottom Bar**: replaces the video OSC on still images with `|◀` / `▶|` gallery controls, index counter, `1:1 / FIT` (`1`), `ROT -90°/+90°`, `FLIP` (`Alt+v`), `OLED / GRID` (`t`), `EXIF` (`x`), and live format, resolution, zoom, scaler & HDR badges.
+* **Transparency Checkerboard (`t`)**: toggles between Pure OLED Black (`#000000`) and a Dark Checkerboard alpha grid for transparent PNG, WebP, GIF, AVIF, and JPEG XL files.
+* **Zero-Dependency EXIF Inspector (`x`)**: pure-Lua binary parser for JPEG (`APP1`), PNG (`IHDR` + `eXIf`), WebP (`RIFF EXIF`), and TIFF showing camera model, lens, focal length, aperture, shutter speed, ISO, date taken, color space, bit depth, and megapixels.
+* **Clean Gallery Transitions**: resets rotation and horizontal mirror (`0` resets everything) when browsing between photos with `Left` / `Right`.
+
+## 💿 Optical Disc & ISO Hub (`Ctrl+d`)
+
+Full DVD-Video, Blu-ray & DVD-Audio support in `disc-menu.lua` (*requires mpv 0.42+ built with `libdvdnav` & `libbluray` for interactive menus*):
+
+* **Dark Glass Disc Hub (`Ctrl+d`)**: asynchronous Windows optical drive scanner, native `.iso` file and `BDMV` / `VIDEO_TS` folder pickers, Blu-ray Region selector (`Auto` / `A` / `B` / `C`), Auto-Boot Disc Menu toggle, drive type override, and active disc navigation controls.
+* **Auto-Detection**: dropping an `.iso` image (with binary `BDMV`/`VIDEO_TS` probing), `index.bdmv`, `VIDEO_TS.IFO`, disc folder, or `dvd://` / `bd://` / `dvda://` stream automatically configures menu boot, region, and DVD zero-readahead responsiveness.
+* **Interactive Menu Controls**: `Ctrl+m` (Root/Top Menu), `Ctrl+M` (Blu-ray Popup / DVD Chapter Menu), and `Ctrl+g` (Force Menu Input) route arrow keys, `Enter`, and mouse clicks directly to `discnav` while hiding the bottom bar.
+
 ## 📊 Diagnostic HUDs
 
 * **NVIDIA Monitor (`n`)**: clocks, GPU/NVDEC load, temperature, fan, power, VRAM, refresh rate, dropped frames, render latency, VRR detection.
 * **Video Monitor (`i`)**: container, cache, codec, decoder, native AV1 grain / GLSL grain state (`AV1 FGS`, `Stripped / OFF`, `GLSL <preset>` or `N/A`), aspect ratio, effective upscaled resolution, bit depth, gamut and gamma.
-* **Audio Monitor (`a`)**: 7.1 speaker matrix, sample rate and bit depth, A/V drift, headphone DSP presets (`A`), zero-clipping bass boost (`b`) and channel soloing (`B`, `Ctrl+1-5,0`).
-* **Keybindings Cheatsheet (`?`)**: parses `input.conf` live on every open with built-in resilient fallbacks. `ESC` closes it without quitting mpv.
+* **Audio Monitor (`a`)**: full-window Audio Player on audio files, or compact 7.1 speaker matrix & DSP telemetry card over videos.
+* **Image & EXIF Inspector (`x`)**: image format, megapixels, bit depth/alpha, viewport zoom/orientation, and embedded camera EXIF tags.
+* **Keybindings Cheatsheet (`?`)**: parses `input.conf` live on every open with dynamic Image Viewer & Optical Disc sections, auto-fit scaling, and built-in resilient fallbacks. `ESC` closes it without quitting mpv.
 * **Master view (`TAB`)**: opens or closes the Video and NVIDIA monitors together.
 
 ## 🎮 Bottom Bar (OSC)
 
-* Standalone controller with a decoupled 60 FPS render loop and window dragging from anywhere on the video.
-* Right-docked badges: resolution scaling, `HW`/`SW`, scaler, dynamic range (`SDR`, `HDR10 (PQ)`, `HLG`, `RTX TRUE HDR`) and grain tag (`[GPU GRAIN LIGHT/MEDIUM/HEAVY]` or `[AV1 FGS OFF]`), shown only when active.
-* Clickable audio and subtitle track menus, volume slider with wheel support, chapter ticks with hover tooltips.
+* Standalone controller (`custom-osc.lua`) with a decoupled 60 FPS render loop, canvas window dragging, and double-click fullscreen protection over controls.
+* Right-docked badges: resolution scaling, `[ROT X°]`, `[FLIP]`, `HW`/`SW`, grain tag (`[GPU GRAIN LIGHT/MEDIUM/HEAVY]` or `[AV1 FGS OFF]`), scaler, and dynamic range (`SDR`, `HDR10 (PQ)`, `HLG`, `RTX TRUE HDR`).
+* Interactive controls: `|◀`, `▶`/`❚❚`, `▶|`, seekbar with chapter ticks & hover tooltips, clickable `-90°` / `+90°` / `FLIP` transform pills, clickable audio and subtitle track menus, and volume slider with wheel support.
+* Context-aware: auto-pins in Audio Player mode, yields to the Image Gallery Bar on photos, and hides during Clip Maker or interactive disc menus.
 
 ## 🎬 Clip Maker (`E`)
 
@@ -121,19 +151,20 @@ Independent aesthetic hardware shaders toggled cleanly via `custom-notify-effect
 | `F6`–`F8` | CRT High-Res (PVM) · CRT Medium-Res · CRT Low-Res (TV) |
 | `F9` | Pixel art mode |
 | `F10`–`F12` | Handheld LCD · Analog VHS · Retro Bayer Dither |
-| `h` | RTX True HDR |
-| `f` | Toggle fullscreen |
-| `Backspace` | Master reset |
-| `n` · `i` · `a` · `TAB` | NVIDIA / Video / Audio monitors · both video monitors |
+| `h` · `Alt+v` | RTX True HDR · Horizontal Mirror (`HFlip.glsl`) |
+| `f` · `Backspace` | Toggle fullscreen · Master reset |
+| `n` · `i` · `a` · `TAB` | NVIDIA / Video / Audio HUDs · both video monitors |
+| `c` | Toggle Audio FFT Spectrum Analyzer (Audio Player mode) |
+| `1` · `0` · `t` · `x` | Image Viewer: 1:1 / Fit · Full Reset · OLED / Grid BG · EXIF HUD |
+| `Ctrl+d` · `Ctrl+m` · `Ctrl+M` · `Ctrl+g` | Disc & ISO Hub · Root Menu · Popup Menu · Force Menu Input |
 | `m` · `M` | Toggle frame pacing (`m`) · mute audio (`M` / Shift+M) |
-| `A` · `b` · `B` | Headphone DSP · bass boost · channel solo |
+| `A` · `b` · `B` | Headphone DSP · bass boost · channel solo (`Ctrl+1-5,0`) |
 | `Mid-click` · `Ctrl+BS` | Reset zoom and pan |
-| `E` | Clip Maker |
-| `?` | Keybindings cheatsheet |
+| `E` · `?` | Clip Maker · Keybindings cheatsheet |
 
 ## 📦 Installation
 
-**Requirements:** Windows with D3D11, an NVIDIA RTX GPU (for VSR / True HDR) and a recent mpv build with `gpu-next`.
+**Requirements:** Windows with D3D11, an NVIDIA RTX GPU (for VSR / True HDR), and a recent mpv build with `gpu-next` (`mpv 0.42+` with `libdvdnav`/`libbluray` recommended for interactive optical disc menus).
 
 1. Download or clone this repository.
 2. Copy its contents into your mpv `portable_config` folder (or `%APPDATA%\mpv`).
@@ -143,15 +174,15 @@ Independent aesthetic hardware shaders toggled cleanly via `custom-notify-effect
 ```
 mpv/
 ├── mpv.conf · input.conf · fonts.conf
-├── configs/          # file-extension lists
-├── scalers/          # NVScaler, FSR, SGSR (scalers) · FilmGrain, CRT, LCD, VHS, RetroDither (effects) (.glsl)
-├── scripts/          # OSC, monitors, film-grain, crt, pixel-art, clip-maker, keybinds-hud, auto-hdr, auto-vsr, notify
-└── script-modules/   # dark-glass (theme), glass-card (rendering), suite-util (shared helpers)
+├── configs/ # file-extension profiles ([VIDEO], [AUDIO], [IMAGE])
+├── fonts/ # bundled UI & subtitle fonts (IBM Plex Sans JP)
+├── scalers/ # NVScaler, FSR, SGSR (scalers) · FilmGrain, CRT, LCD, VHS, RetroDither, HFlip (effects) (.glsl)
+├── scripts/ # custom-osc, custom-notify, monitors (nvidia/video/sound), image-viewer, disc-menu, film-grain, crt, pixel-art, clip-maker, keybinds-hud, auto-hdr, auto-vsr
+└── script-modules/ # dark-glass (theme), glass-card (rendering), suite-util (shared helpers)
 ```
-
 ## 📜 Credits & License
 
 * **Core player:** [mpv](https://mpv.io), copyright mpv developers.
-* **Shaders:** NVIDIA NIS (NVIDIA), FidelityFX FSR (AMD), Snapdragon GSR (Qualcomm); GLSL ports by [agyild](https://github.com/agyild/mpv-shaders).
+* **Shaders & Inspiration:** NVIDIA NIS (NVIDIA), FidelityFX FSR (AMD), Snapdragon GSR (Qualcomm); GLSL ports by [agyild](https://github.com/agyild/mpv-shaders); spectrum visualizer architecture inspired by [mfcc64/mpv-scripts](https://github.com/mfcc64/mpv-scripts).
 * **Suite & Custom Shaders:** built and maintained by [askasys-code](https://github.com/askasys-code).
 * **License:** [MIT](LICENSE).
