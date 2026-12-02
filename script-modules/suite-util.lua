@@ -173,7 +173,10 @@ function M.scaler_shaders()
             and not s:find("CRT", 1, true)
             and not s:find("LCD", 1, true)
             and not s:find("VHS", 1, true)
-            and not s:find("RetroDither", 1, true) then
+            and not s:find("RetroDither", 1, true)
+            and not s:find("VHS", 1, true)
+            and not s:find("RetroDither", 1, true)
+            and not s:find("HFlip", 1, true) then
             table.insert(shaders, s)
         end
     end

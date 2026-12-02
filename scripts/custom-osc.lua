@@ -1,7 +1,8 @@
 -- =========================================================================
--- MPV Modern Bottom Bar & Interactive Controller (V3.5 Unified Dragging)
+-- MPV Modern Bottom Bar & Interactive Controller (V3.7 Unified Suite)
 -- NVIDIA Dark Glass Aesthetic, Live Badges & Zero-Conflict Window Dragging
--- Dedicated Navigation: |◀ (Prev), ▶ / ❚❚ (Play), ▶| (Next), Seekbar & Volume
+-- Controls: |◀ (Prev), ▶ / ❚❚ (Play), ▶| (Next), Seekbar, Rotate, Flip & Vol
+-- Auto-pinned seamlessly beneath sound-monitor.lua during Audio Player mode
 -- =========================================================================
 
 local mp = require("mp")
@@ -20,8 +21,10 @@ local cfg = theme.derive({
 })
 
 local overlay = mp.create_osd_overlay("ass-events")
+local toast = util.toast
 local is_visible = false
 local hide_timer = nil
+local idle_check_timer = nil
 
 -- Decoupled Render Engine State
 local render_pending = false
@@ -31,21 +34,28 @@ local is_hover_bar = false
 local drag_ratio = 0.0
 local last_seek_ratio = -1
 local last_seek_time = 0
+local nav_lock_until = 0
 local mouse_x, mouse_y = -1, -1
 
 -- Popup Menu State ("audio" | "sub" | nil)
 local active_menu = nil
 
+-- Wheel Scroll Bindings State
+local wheel_bound = false
+
 -- Geometry Hitbox Tracking
 local bar_layout = {
     x1 = 0, y1 = 0, x2 = 0, y2 = 0,
     sb_x1 = 0, sb_y1 = 0, sb_x2 = 0, sb_y2 = 0,
-    btn_prev = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
-    btn_play = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
-    btn_next = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_prev  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_play  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_next  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_rot_l = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_rot_r = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_flip  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
     btn_audio = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
-    btn_sub = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
-    btn_vol = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_sub   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_vol   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
     vol_slider = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
 }
 
@@ -57,8 +67,66 @@ local menu_layout = {
 -- Forward declaration
 local draw_bar
 
+local function point_in_box(x, y, box)
+    return box.x2 > box.x1 and x >= box.x1 and x <= box.x2 and y >= box.y1 and y <= box.y2
+end
+
+local function is_audio_player_pinned()
+    return mp.get_property_native("user-data/audio-player-active") == true
+end
+
+local function is_osc_suppressed()
+    return (mp.get_property_native("user-data/clip-maker-active") == true)
+        or (mp.get_property_native("user-data/image-viewer-active") == true)
+end
+
+local function is_disc_menu_interactive()
+    local active = mp.get_property_native("disc-menu-active")
+    local forced = mp.get_property_native("user-data/disc-menu-force")
+    return ((active == true or active == "yes") or forced == true)
+        and not mp.get_property_native("user-data/disc-hud-active")
+end
+
+local function is_hflip_active()
+    for _, s in ipairs(mp.get_property_native("glsl-shaders") or {}) do
+        if type(s) == "string" and s:find("HFlip", 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function cancel_idle_check()
+    if idle_check_timer then
+        idle_check_timer:kill()
+        idle_check_timer = nil
+    end
+end
+
+local function set_wheel_bindings(enable)
+    if enable and not wheel_bound then
+        wheel_bound = true
+        mp.add_forced_key_binding("WHEEL_UP", "mbb_wheel_up", function()
+            if is_visible and is_hover_bar and not is_osc_suppressed() then
+                mp.commandv("add", "volume", 2)
+            end
+        end)
+        mp.add_forced_key_binding("WHEEL_DOWN", "mbb_wheel_down", function()
+            if is_visible and is_hover_bar and not is_osc_suppressed() then
+                mp.commandv("add", "volume", -2)
+            end
+        end)
+    elseif not enable and wheel_bound then
+        wheel_bound = false
+        mp.remove_key_binding("mbb_wheel_up")
+        mp.remove_key_binding("mbb_wheel_down")
+    end
+end
+
 -- Direct & Guaranteed Overlay Removal
 local function hide_bar()
+    cancel_idle_check()
+    set_wheel_bindings(false)
     if not is_visible then return end
     is_visible = false
     is_hover_bar = false
@@ -72,9 +140,22 @@ local function hide_bar()
     overlay:remove()
 end
 
+local function schedule_autohide()
+    if is_audio_player_pinned() or is_dragging_seek or is_dragging_vol or active_menu or is_hover_bar then
+        return
+    end
+    if not hide_timer or not hide_timer:is_enabled() then
+        hide_timer = mp.add_timeout(cfg.autohide_delay, function()
+            if not is_audio_player_pinned() and not is_dragging_seek and not is_dragging_vol and not active_menu and not is_hover_bar then
+                hide_bar()
+            end
+        end)
+    end
+end
+
 -- Decoupled 60fps Render Dispatcher
 local function request_render()
-    if not is_visible then
+    if not is_visible or is_osc_suppressed() or is_disc_menu_interactive() then
         overlay:remove()
         return
     end
@@ -82,7 +163,7 @@ local function request_render()
     render_pending = true
     mp.add_timeout(0.016, function()
         render_pending = false
-        if is_visible then
+        if is_visible and not is_osc_suppressed() and not is_disc_menu_interactive() then
             draw_bar()
         else
             overlay:remove()
@@ -239,8 +320,7 @@ end
 -- =========================================================================
 
 draw_bar = function()
-    local is_clip_maker = mp.get_property_native("user-data/clip-maker-active") or false
-    if not is_visible or is_clip_maker then
+    if not is_visible or is_osc_suppressed() or is_disc_menu_interactive() then
         overlay:remove()
         return
     end
@@ -306,7 +386,7 @@ draw_bar = function()
     ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         d_cx + d_rad + math.floor(6 * scale), info_y, cfg.font_face, title_fs, cfg.color_white, truncate_string(media_title, 42)))
 
-    -- Right Telemetry Badges (Resolution, Hardware Decode, FGS / Grain, Scaler & HDR)
+    -- Right Telemetry Badges (Resolution, Transform, HW Decode, Grain, Scaler & HDR)
     local res_tag, res_col = get_resolution_badge()
     local upscaler_tag, upscaler_col = get_active_upscaler_badge()
     local hdr_tag, hdr_col = get_dynamic_range_badge()
@@ -317,20 +397,25 @@ draw_bar = function()
     local hw_col = (hwdec ~= "" and hwdec ~= "no") and cfg.color_green or cfg.color_gray
 
     local is_fgs_stripped = util.fgs_stripped()
+    local rot_deg = mp.get_property_number("video-rotate", 0) or 0
+    local flip_on = is_hflip_active()
 
     local badge_parts = {}
     if res_tag then
         table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", res_col, res_tag))
     end
+    if rot_deg ~= 0 then
+        table.insert(badge_parts, string.format("{\\c&H%s&}[ROT %d°]", cfg.color_yellow, rot_deg))
+    end
+    if flip_on then
+        table.insert(badge_parts, string.format("{\\c&H%s&}[FLIP]", cfg.color_green))
+    end
     table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", hw_col, hw_tag))
 
-    -- Grain badges (shown only when active, never guessed):
-    --   [AV1 FGS OFF]      native AV1 film grain synthesis stripped by the user
-    --   [GPU GRAIN LIGHT]  synthetic GPU grain preset (LIGHT / MEDIUM / HEAVY), any codec
+    -- Grain badges (shown only when active, never guessed)
     if is_fgs_stripped then
         table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", cfg.color_yellow, "AV1 FGS OFF"))
     end
-    -- Native read: get_property would return the JSON-quoted string ("OFF" with quotes)
     local syn_tag = mp.get_property_native("user-data/film-grain-tag")
     if type(syn_tag) == "string" and syn_tag ~= "" and syn_tag ~= "OFF" then
         table.insert(badge_parts, string.format("{\\c&H%s&}[GPU GRAIN %s]", cfg.color_green, syn_tag:upper()))
@@ -428,39 +513,39 @@ draw_bar = function()
     local btn_gap = math.floor(6 * scale)
 
     -- 4a. Previous Track Button (|◀)
-    local is_hover_prev = (mouse_x >= bar_layout.btn_prev.x1 and mouse_x <= bar_layout.btn_prev.x2 and mouse_y >= bar_layout.btn_prev.y1 and mouse_y <= bar_layout.btn_prev.y2)
-    local prev_col = is_hover_prev and cfg.color_cyan or cfg.color_white
-
     bar_layout.btn_prev.x1 = sb_x1
     bar_layout.btn_prev.y1 = ctrl_y
     bar_layout.btn_prev.x2 = sb_x1 + btn_w
     bar_layout.btn_prev.y2 = ctrl_y + ctrl_h
+
+    local is_hover_prev = point_in_box(mouse_x, mouse_y, bar_layout.btn_prev)
+    local prev_col = is_hover_prev and cfg.color_cyan or cfg.color_white
 
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         bar_layout.btn_prev.x1 + math.floor(btn_w / 2), ctrl_y + math.floor(ctrl_h / 2), cfg.font_face, math.floor(12 * scale), prev_col, "|◀"))
 
     -- 4b. Play/Pause Button Hitbox & Render
-    local is_hover_play = (mouse_x >= bar_layout.btn_play.x1 and mouse_x <= bar_layout.btn_play.x2 and mouse_y >= bar_layout.btn_play.y1 and mouse_y <= bar_layout.btn_play.y2)
-    local effective_play_col = is_hover_play and cfg.color_cyan or play_col
-
     bar_layout.btn_play.x1 = bar_layout.btn_prev.x2 + btn_gap
     bar_layout.btn_play.y1 = ctrl_y
     bar_layout.btn_play.x2 = bar_layout.btn_play.x1 + btn_w
     bar_layout.btn_play.y2 = ctrl_y + ctrl_h
+
+    local is_hover_play = point_in_box(mouse_x, mouse_y, bar_layout.btn_play)
+    local effective_play_col = is_hover_play and cfg.color_cyan or play_col
 
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         bar_layout.btn_play.x1 + math.floor(btn_w / 2), ctrl_y + math.floor(ctrl_h / 2), cfg.font_face, math.floor(13 * scale), effective_play_col, play_symbol))
 
     -- 4c. Next Track Button (▶|)
-    local is_hover_next = (mouse_x >= bar_layout.btn_next.x1 and mouse_x <= bar_layout.btn_next.x2 and mouse_y >= bar_layout.btn_next.y1 and mouse_y <= bar_layout.btn_next.y2)
-    local next_col = is_hover_next and cfg.color_cyan or cfg.color_white
-
     bar_layout.btn_next.x1 = bar_layout.btn_play.x2 + btn_gap
     bar_layout.btn_next.y1 = ctrl_y
     bar_layout.btn_next.x2 = bar_layout.btn_next.x1 + btn_w
     bar_layout.btn_next.y2 = ctrl_y + ctrl_h
+
+    local is_hover_next = point_in_box(mouse_x, mouse_y, bar_layout.btn_next)
+    local next_col = is_hover_next and cfg.color_cyan or cfg.color_white
 
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
@@ -478,7 +563,10 @@ draw_bar = function()
     ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         time_x, ctrl_y + math.floor(1 * scale), cfg.font_face, math.floor(11.5 * scale), cfg.color_cyan, time_str))
 
-    -- Right Controls: Clickable Volume Slider & Dynamic Track Buttons
+    -- Estimated right boundary of timestamp block for narrow-window collision guard
+    local left_end_x = time_x + math.floor(((dur >= 3600) and 215 or 185) * scale)
+
+    -- Right Controls: Clickable Volume Slider, Track Selectors & Video Transform Pills
     local vol = mp.get_property_number("volume", 100)
     local is_mute = mp.get_property_bool("mute", false)
     local vol_col = is_mute and cfg.color_red or cfg.color_yellow
@@ -504,12 +592,12 @@ draw_bar = function()
     bar_layout.btn_vol.x1 = vt_x1
     bar_layout.btn_vol.x2 = vt_x2
     bar_layout.btn_vol.y1 = ctrl_y
-    bar_layout.btn_vol.y2 = ctrl_y + math.floor(22 * scale)
+    bar_layout.btn_vol.y2 = ctrl_y + ctrl_h
 
-    -- Render Volume Text
+    local is_hover_vol = point_in_box(mouse_x, mouse_y, bar_layout.btn_vol)
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
-        vt_x1 + math.floor(vt_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10.5 * scale), vol_col, vol_str))
+        vt_x1 + math.floor(vt_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10.5 * scale), is_hover_vol and cfg.color_cyan or vol_col, vol_str))
 
     -- Render Volume Slider Background
     ass:new_event()
@@ -542,34 +630,80 @@ draw_bar = function()
     ass:draw_stop()
 
     -- Dynamic Track Labels
-    local audio_label = get_clean_audio_label()
-    local sub_label = get_clean_sub_label()
-
-    local audio_btn_col = (active_menu == "audio") and cfg.color_green or cfg.color_white
-    local sub_btn_col = (active_menu == "sub") and cfg.color_green or cfg.color_white
+    local audio_label = truncate_string(get_clean_audio_label(), 26)
+    local sub_label   = truncate_string(get_clean_sub_label(), 26)
 
     -- Adaptive button widths
     local sub_btn_w = math.max(math.floor(70 * scale), math.floor((#sub_label * 6.5 + 18) * scale))
     bar_layout.btn_sub.x2 = vt_x1 - math.floor(10 * scale)
     bar_layout.btn_sub.x1 = bar_layout.btn_sub.x2 - sub_btn_w
     bar_layout.btn_sub.y1 = ctrl_y
-    bar_layout.btn_sub.y2 = ctrl_y + math.floor(22 * scale)
+    bar_layout.btn_sub.y2 = ctrl_y + ctrl_h
 
     local audio_btn_w = math.max(math.floor(75 * scale), math.floor((#audio_label * 6.5 + 18) * scale))
     bar_layout.btn_audio.x2 = bar_layout.btn_sub.x1 - math.floor(8 * scale)
     bar_layout.btn_audio.x1 = bar_layout.btn_audio.x2 - audio_btn_w
     bar_layout.btn_audio.y1 = ctrl_y
-    bar_layout.btn_audio.y2 = ctrl_y + math.floor(22 * scale)
+    bar_layout.btn_audio.y2 = ctrl_y + ctrl_h
+
+    local is_hover_sub   = point_in_box(mouse_x, mouse_y, bar_layout.btn_sub)
+    local is_hover_audio = point_in_box(mouse_x, mouse_y, bar_layout.btn_audio)
+    local sub_btn_col    = is_hover_sub and cfg.color_cyan or ((active_menu == "sub") and cfg.color_green or cfg.color_white)
+    local audio_btn_col  = is_hover_audio and cfg.color_cyan or ((active_menu == "audio") and cfg.color_green or cfg.color_white)
 
     -- Render Subtitle Button
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}[%s]",
-        bar_layout.btn_sub.x1 + math.floor(sub_btn_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10 * scale), sub_btn_col, truncate_string(sub_label, 26)))
+        bar_layout.btn_sub.x1 + math.floor(sub_btn_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10 * scale), sub_btn_col, sub_label))
 
     -- Render Audio Button
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
-        bar_layout.btn_audio.x1 + math.floor(audio_btn_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10 * scale), audio_btn_col, truncate_string(audio_label, 26)))
+        bar_layout.btn_audio.x1 + math.floor(audio_btn_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10 * scale), audio_btn_col, audio_label))
+
+    -- Video Transform Pills: [-90°], [+90°], [FLIP] (Video mode only, hidden in Music Player & tight windows)
+    local pill_h = math.floor(20 * scale)
+    local pill_y1 = ctrl_y
+    local pill_y2 = pill_y1 + pill_h
+    local pill_gap = math.floor(6 * scale)
+    local flip_w = math.floor(44 * scale)
+    local rot_w  = math.floor(46 * scale)
+    local needed_w = flip_w + (rot_w * 2) + (pill_gap * 3) + math.floor(14 * scale)
+
+    local function draw_pill_btn(box, bx2, bw, label, is_active, active_col)
+        box.x2 = bx2
+        box.x1 = bx2 - bw
+        box.y1 = pill_y1
+        box.y2 = pill_y2
+
+        local hov = point_in_box(mouse_x, mouse_y, box)
+        local bg_alpha = hov and "55" or (is_active and "85" or "B5")
+        local bg_col   = is_active and active_col or cfg.color_dark_box
+        local txt_col  = hov and cfg.color_cyan or (is_active and cfg.color_white or cfg.color_gray)
+
+        ass:new_event()
+        ass:append(string.format("{\\an7\\bord0\\shad0\\c&H%s&\\alpha&H%s&}", bg_col, bg_alpha))
+        ass:pos(0, 0)
+        ass:draw_start()
+        ass:round_rect_cw(box.x1, box.y1, box.x2, box.y2, 4 * scale)
+        ass:draw_stop()
+
+        ass:new_event()
+        ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord0\\shad0}%s",
+            box.x1 + math.floor(bw * 0.5), pill_y1 + math.floor(pill_h * 0.5), cfg.font_face, math.floor(9.5 * scale), txt_col, label))
+        return box.x1
+    end
+
+    if not is_audio_player_pinned() and (bar_layout.btn_audio.x1 - left_end_x) >= needed_w then
+        local rx = bar_layout.btn_audio.x1 - math.floor(10 * scale)
+        rx = draw_pill_btn(bar_layout.btn_flip,  rx,            flip_w, "FLIP", flip_on,      cfg.color_green)  - pill_gap
+        rx = draw_pill_btn(bar_layout.btn_rot_r, rx,            rot_w,  "+90°", rot_deg ~= 0, cfg.color_yellow) - pill_gap
+        draw_pill_btn(     bar_layout.btn_rot_l, rx,            rot_w,  "-90°", false,        cfg.color_yellow)
+    else
+        bar_layout.btn_flip  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_rot_r = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_rot_l = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+    end
 
     -- 5. Floating Tooltip Tag above Seekbar
     local is_hover_sb = (mouse_x >= sb_x1 and mouse_x <= sb_x2 and mouse_y >= (sb_y1 - math.floor(14 * scale)) and mouse_y <= (sb_y2 + math.floor(14 * scale)))
@@ -752,11 +886,12 @@ end
 -- =========================================================================
 
 local function show_bar()
-    if mp.get_property_native("user-data/clip-maker-active") then
+    if is_osc_suppressed() or is_disc_menu_interactive() then
         hide_bar()
         return
     end
 
+    cancel_idle_check()
     is_visible = true
     request_render()
 
@@ -765,18 +900,12 @@ local function show_bar()
         hide_timer = nil
     end
 
-    if not is_dragging_seek and not is_dragging_vol and not active_menu and not is_hover_bar then
-        hide_timer = mp.add_timeout(cfg.autohide_delay, function()
-            if not is_dragging_seek and not is_dragging_vol and not active_menu and not is_hover_bar then
-                hide_bar()
-            end
-        end)
-    end
+    schedule_autohide()
 end
 
 -- Mouse Click Handler
 local function on_mouse_press()
-    if not is_visible then return end
+    if not is_visible or is_osc_suppressed() then return end
 
     -- 1. Check Popup Menu Item Selection
     if active_menu then
@@ -805,40 +934,61 @@ local function on_mouse_press()
     end
 
     -- 2. Previous Track Button
-    local bp_prev = bar_layout.btn_prev
-    if mouse_x >= bp_prev.x1 and mouse_x <= bp_prev.x2 and mouse_y >= bp_prev.y1 and mouse_y <= bp_prev.y2 then
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_prev) then
+        nav_lock_until = mp.get_time() + 1.0
+        is_hover_bar = true
         mp.commandv("playlist-prev")
         show_bar()
         return
     end
 
     -- 3. Play/Pause Button
-    local bp = bar_layout.btn_play
-    if mouse_x >= bp.x1 and mouse_x <= bp.x2 and mouse_y >= bp.y1 and mouse_y <= bp.y2 then
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_play) then
         mp.commandv("cycle", "pause")
         show_bar()
         return
     end
 
     -- 4. Next Track Button
-    local bp_next = bar_layout.btn_next
-    if mouse_x >= bp_next.x1 and mouse_x <= bp_next.x2 and mouse_y >= bp_next.y1 and mouse_y <= bp_next.y2 then
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_next) then
+        nav_lock_until = mp.get_time() + 1.0
+        is_hover_bar = true
         mp.commandv("playlist-next")
         show_bar()
         return
     end
 
-    -- 5. Volume Mute Toggle Button
-    local bv = bar_layout.btn_vol
-    if mouse_x >= bv.x1 and mouse_x <= bv.x2 and mouse_y >= bv.y1 and mouse_y <= bv.y2 then
+    -- 5. Video Transform Pills (-90°, +90°, Flip)
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_rot_l) then
+        mp.commandv("no-osd", "cycle-values", "video-rotate", "270", "180", "90", "0")
+        toast("ROTATION", string.format("%d°", mp.get_property_number("video-rotate", 0) or 0), "cyan", 1.8)
+        show_bar()
+        return
+    end
+
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_rot_r) then
+        mp.commandv("no-osd", "cycle-values", "video-rotate", "90", "180", "270", "0")
+        toast("ROTATION", string.format("%d°", mp.get_property_number("video-rotate", 0) or 0), "cyan", 1.8)
+        show_bar()
+        return
+    end
+
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_flip) then
+        mp.commandv("script-message", "toggle-hflip")
+        show_bar()
+        return
+    end
+
+    -- 6. Volume Mute Toggle Button
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_vol) then
         mp.commandv("cycle", "mute")
         show_bar()
         return
     end
 
-    -- 6. Volume Slider Bar Click/Drag
-    local vs = bar_layout.vol_slider
-    if mouse_x >= vs.x1 and mouse_x <= vs.x2 and mouse_y >= vs.y1 and mouse_y <= vs.y2 then
+    -- 7. Volume Slider Bar Click/Drag
+    if point_in_box(mouse_x, mouse_y, bar_layout.vol_slider) then
+        local vs = bar_layout.vol_slider
         is_dragging_vol = true
         local v_ratio = math.max(0.0, math.min(1.0, (mouse_x - vs.x1) / (vs.x2 - vs.x1)))
         mp.commandv("set", "volume", math.floor(v_ratio * 100 + 0.5))
@@ -849,23 +999,21 @@ local function on_mouse_press()
         return
     end
 
-    -- 7. Audio Menu Toggle
-    local ba = bar_layout.btn_audio
-    if mouse_x >= ba.x1 and mouse_x <= ba.x2 and mouse_y >= ba.y1 and mouse_y <= ba.y2 then
+    -- 8. Audio Menu Toggle
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_audio) then
         active_menu = (active_menu == "audio") and nil or "audio"
         show_bar()
         return
     end
 
-    -- 8. Subtitle Menu Toggle
-    local bs = bar_layout.btn_sub
-    if mouse_x >= bs.x1 and mouse_x <= bs.x2 and mouse_y >= bs.y1 and mouse_y <= bs.y2 then
+    -- 9. Subtitle Menu Toggle
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_sub) then
         active_menu = (active_menu == "sub") and nil or "sub"
         show_bar()
         return
     end
 
-    -- 9. Seekbar Scrubbing Trigger
+    -- 10. Seekbar Scrubbing Trigger
     local sb = bar_layout
     if mouse_x >= sb.sb_x1 and mouse_x <= sb.sb_x2 and mouse_y >= (sb.sb_y1 - 14) and mouse_y <= (sb.sb_y2 + 14) then
         active_menu = nil
@@ -893,21 +1041,21 @@ local function on_mouse_release()
         show_bar()
     end
 
-    if not is_hover_bar and not active_menu then
-        if is_visible and (not hide_timer or not hide_timer:is_enabled()) then
-            hide_timer = mp.add_timeout(cfg.autohide_delay, function()
-                if not is_dragging_seek and not is_dragging_vol and not active_menu and not is_hover_bar then
-                    hide_bar()
-                end
-            end)
-        end
+    if is_visible then
+        schedule_autohide()
     end
 end
 
 -- Intelligent Left Click Dispatcher (Separates Window Dragging from OSD Controls)
 local function handle_mouse_left(e)
-    local is_clip_maker = mp.get_property_native("user-data/clip-maker-active") or false
-    if is_clip_maker then return end
+    if is_osc_suppressed() then return end
+
+    if is_disc_menu_interactive() then
+        if e.event == "down" or e.event == "press" then
+            mp.commandv("discnav", "mouse-click")
+        end
+        return
+    end
 
     if e.event == "down" or e.event == "press" then
         if is_visible and (is_hover_bar or is_dragging_seek or is_dragging_vol or active_menu) then
@@ -921,23 +1069,30 @@ local function handle_mouse_left(e)
     end
 end
 
--- Wheel Scroll Bindings for Bottom Bar Volume
-local wheel_bound = false
-
-local function set_wheel_bindings(enable)
-    if enable and not wheel_bound then
-        wheel_bound = true
-        mp.add_forced_key_binding("WHEEL_UP", "mbb_wheel_up", function()
-            if is_visible and is_hover_bar then mp.commandv("add", "volume", 2) end
-        end)
-        mp.add_forced_key_binding("WHEEL_DOWN", "mbb_wheel_down", function()
-            if is_visible and is_hover_bar then mp.commandv("add", "volume", -2) end
-        end)
-    elseif not enable and wheel_bound then
-        wheel_bound = false
-        mp.remove_key_binding("mbb_wheel_up")
-        mp.remove_key_binding("mbb_wheel_down")
+-- Prevent accidental fullscreen when double-clicking inside the OSC bar or popup menu
+local function handle_mouse_left_dbl()
+    if is_osc_suppressed() then
+        if mp.get_property_native("user-data/clip-maker-active") == true then
+            mp.commandv("cycle", "fullscreen")
+        end
+        return
     end
+
+    if is_disc_menu_interactive() then
+        mp.commandv("discnav", "mouse-click")
+        return
+    end
+
+    if is_visible then
+        local mx, my = mp.get_mouse_pos()
+        local in_bar = (mx >= bar_layout.x1 and mx <= bar_layout.x2 and my >= (bar_layout.y1 - 6) and my <= bar_layout.y2)
+        local in_menu = active_menu and (mx >= menu_layout.x1 and mx <= menu_layout.x2 and my >= menu_layout.y1 and my <= menu_layout.y2)
+        if is_hover_bar or in_bar or in_menu or is_dragging_seek or is_dragging_vol then
+            return
+        end
+    end
+
+    mp.commandv("cycle", "fullscreen")
 end
 
 -- Non-blocking mouse movement handler
@@ -948,8 +1103,14 @@ local function on_mouse_move()
     local d = mp.get_property_native("osd-dimensions")
     if not d or d.h == 0 then return end
 
-    if mp.get_property_native("user-data/clip-maker-active") then
+    if is_osc_suppressed() then
         hide_bar()
+        return
+    end
+
+    if is_disc_menu_interactive() then
+        hide_bar()
+        mp.commandv("discnav", "mouse-move")
         return
     end
 
@@ -959,25 +1120,20 @@ local function on_mouse_move()
 
     local in_trigger_zone = (y >= (d.h * 0.82))
 
-    if in_trigger_zone or is_dragging_seek or is_dragging_vol or active_menu then
+    if in_trigger_zone or is_dragging_seek or is_dragging_vol or active_menu or is_audio_player_pinned() then
         show_bar()
     elseif is_visible then
-        if not is_hover_bar and not is_dragging_seek and not is_dragging_vol and not active_menu then
-            if not hide_timer or not hide_timer:is_enabled() then
-                hide_timer = mp.add_timeout(cfg.autohide_delay, function()
-                    if not is_dragging_seek and not is_dragging_vol and not active_menu and not is_hover_bar then
-                        hide_bar()
-                    end
-                end)
-            end
-        end
+        schedule_autohide()
     end
 
-    if is_hover_bar or is_dragging_seek or is_dragging_vol or active_menu then
+    if is_hover_bar or is_dragging_seek or is_dragging_vol or active_menu or is_audio_player_pinned() then
         if hide_timer then
             hide_timer:kill()
             hide_timer = nil
         end
+    end
+
+    if is_hover_bar or is_dragging_seek or is_dragging_vol or active_menu then
         set_wheel_bindings(true)
     else
         set_wheel_bindings(false)
@@ -1016,16 +1172,22 @@ local function on_mouse_leave()
     is_hover_bar = false
     set_wheel_bindings(false)
 
-    if not is_dragging_seek and not is_dragging_vol and not active_menu then
+    if is_osc_suppressed() then
+        hide_bar()
+        return
+    end
+
+    if not is_audio_player_pinned() and not is_dragging_seek and not is_dragging_vol and not active_menu then
         if is_visible then
-            if hide_timer then hide_timer:kill() end
-            hide_timer = mp.add_timeout(cfg.autohide_delay, function()
-                if not is_dragging_seek and not is_dragging_vol and not active_menu and not is_hover_bar then
-                    hide_bar()
-                end
-            end)
+            if hide_timer then
+                hide_timer:kill()
+                hide_timer = nil
+            end
+            schedule_autohide()
             request_render()
         end
+    elseif is_visible then
+        request_render()
     end
 end
 
@@ -1033,8 +1195,9 @@ end
 -- Observers & Permanent Bindings
 -- =========================================================================
 
--- Bind MBTN_LEFT with complex events to separate window drag from controls
+-- Bind MBTN_LEFT with complex events and guard MBTN_LEFT_DBL over the OSC
 mp.add_forced_key_binding("MBTN_LEFT", "mbb_mouse_left", handle_mouse_left, { complex = true })
+mp.add_forced_key_binding("MBTN_LEFT_DBL", "mbb_mouse_left_dbl", handle_mouse_left_dbl)
 
 mp.observe_property("time-pos", "number", function()
     if is_visible and not is_dragging_seek then request_render() end
@@ -1050,24 +1213,78 @@ mp.observe_property("current-tracks/sub", "native", function() if is_visible the
 mp.observe_property("playlist-count", "number", function() if is_visible then request_render() end end)
 mp.observe_property("playlist-pos-1", "number", function() if is_visible then request_render() end end)
 
--- Instant Reactive Badges (Zero overhead: fires ONLY on keypress)
+-- Instant Reactive Badges (Zero overhead: fires ONLY on keypress / change)
 mp.observe_property("glsl-shaders", "native", function() if is_visible then request_render() end end)
 mp.observe_property("vf", "native", function() if is_visible then request_render() end end)
 mp.observe_property("user-data/film-grain-tag", "native", function() if is_visible then request_render() end end)
 mp.observe_property("scale", "string", function() if is_visible then request_render() end end)
+mp.observe_property("video-rotate", "number", function() if is_visible then request_render() end end)
 mp.observe_property("hwdec-current", "string", function() if is_visible then request_render() end end)
 mp.observe_property("width", "number", function() if is_visible then request_render() end end)
 mp.observe_property("height", "number", function() if is_visible then request_render() end end)
 mp.observe_property("video-out-params", "native", function() if is_visible then request_render() end end)
 
--- Observe clip maker activity to immediately hide bar
-mp.observe_property("user-data/clip-maker-active", "bool", function(_, active)
-    if active then
+-- Observe external UI overlays (Clip Maker / Image Viewer) to immediately hide bar
+local function on_suppress_change()
+    if is_osc_suppressed() then
+        hide_bar()
+    elseif is_audio_player_pinned() then
+        show_bar()
+    end
+end
+
+mp.observe_property("user-data/clip-maker-active", "bool", on_suppress_change)
+mp.observe_property("user-data/image-viewer-active", "bool", on_suppress_change)
+
+-- Hide bottom bar immediately when an interactive DVD / Blu-ray menu appears
+mp.observe_property("disc-menu-active", "native", function(_, active)
+    if active == true or active == "yes" then
         hide_bar()
     end
 end)
 
-mp.register_event("end-file", hide_bar)
+mp.observe_property("user-data/disc-menu-force", "bool", function(_, forced)
+    if forced then
+        hide_bar()
+    end
+end)
+
+-- Pin bottom bar automatically while Audio Player mode is active
+mp.observe_property("user-data/audio-player-active", "bool", function(_, active)
+    if active and not is_osc_suppressed() then
+        show_bar()
+    elseif is_visible and not is_hover_bar and not active_menu then
+        hide_bar()
+    end
+end)
+
+mp.register_event("end-file", function()
+    is_dragging_seek = false
+    is_dragging_vol = false
+    active_menu = nil
+    if is_visible and not is_osc_suppressed() and (is_hover_bar or mp.get_time() < nav_lock_until) then
+        cancel_idle_check()
+        idle_check_timer = mp.add_timeout(0.6, function()
+            idle_check_timer = nil
+            if not mp.get_property("path") then
+                hide_bar()
+            end
+        end)
+    else
+        hide_bar()
+    end
+end)
+
+mp.register_event("file-loaded", function()
+    cancel_idle_check()
+    if is_osc_suppressed() then
+        hide_bar()
+        return
+    end
+    if is_visible then
+        show_bar()
+    end
+end)
 
 -- Track mouse motion across the window and window boundary exit
 mp.add_forced_key_binding("MOUSE_MOVE", "mbb_mouse_move", on_mouse_move)

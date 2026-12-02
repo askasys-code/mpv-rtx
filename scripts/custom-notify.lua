@@ -35,33 +35,73 @@ local function hide_toast()
     overlay:remove()
 end
 
+local function truncate_utf8(str, max_chars)
+    if not str or str == "" then return "" end
+    local count = 0
+    local i = 1
+    local len = #str
+    while i <= len do
+        local b = str:byte(i)
+        local step = (b >= 240 and 4) or (b >= 224 and 3) or (b >= 192 and 2) or 1
+        count = count + 1
+        if count > max_chars then
+            local cut = i - 1
+            if cut <= 0 then return "..." end
+            return str:sub(1, cut) .. "..."
+        end
+        i = i + step
+    end
+    return str
+end
+
 local function draw_toast()
     local d, scale = glass.begin_frame(overlay, cfg)
     if not d then return end
 
-    -- Typography
     local title_size = math.floor(11.5 * scale)
     local msg_size   = math.floor(13 * scale)
 
-    -- Dynamic Width based on string length (clamped to clean min/max bounds)
     local t_len = current_toast.title and #current_toast.title or 0
     local m_len = current_toast.message and #current_toast.message or 0
     local max_chars = math.max(t_len, m_len)
     local box_w = math.max(math.floor(340 * scale), math.floor((max_chars * 7.5 + 64) * scale))
     local box_h = math.floor(54 * scale)
 
-    -- Dynamic Vertical Positioning:
-    -- If Sound Monitor HUD is open at top-center, dock toast at bottom-center to prevent overlap
-    local sound_mon_active = mp.get_property_native("user-data/sound-monitor-active") or false
-    local x1 = math.floor((d.w - box_w) / 2)
-    local x2 = x1 + box_w
-    local y1
-    if sound_mon_active then
+    -- Dynamic Positioning:
+    -- 1) Audio Player active -> dock cleanly in the empty left column below SPEAKER
+    -- 2) Compact Sound Monitor active over video -> dock bottom-center
+    -- 3) Default -> dock top-center
+    local audio_player_active = mp.get_property_native("user-data/audio-player-active") or false
+    local sound_mon_active    = mp.get_property_native("user-data/sound-monitor-active") or false
+
+    local x1, x2, y1, y2
+    local disp_msg = current_toast.message
+
+    if audio_player_active then
+        local margin_x = math.floor(24 * scale)
+        local pad      = math.floor(22 * scale)
+        local win_w    = d.w - (margin_x * 2)
+        local left_w   = math.max(math.floor(250 * scale), math.min(math.floor(330 * scale), math.floor(win_w * 0.29)))
+
+        box_w = left_w
+        x1 = margin_x + pad
+        x2 = x1 + box_w
+        y1 = d.h - box_h - math.floor(110 * scale)
+        y2 = y1 + box_h
+
+        local max_fit = math.max(18, math.floor((box_w - math.floor(52 * scale)) / (6.8 * scale)))
+        disp_msg = truncate_utf8(disp_msg, max_fit)
+    elseif sound_mon_active then
+        x1 = math.floor((d.w - box_w) / 2)
+        x2 = x1 + box_w
         y1 = d.h - box_h - math.floor(96 * scale)
+        y2 = y1 + box_h
     else
+        x1 = math.floor((d.w - box_w) / 2)
+        x2 = x1 + box_w
         y1 = math.floor(28 * scale)
+        y2 = y1 + box_h
     end
-    local y2 = y1 + box_h
 
     local pad_x = math.floor(16 * scale)
     local ass = assdraw.ass_new()
@@ -102,15 +142,13 @@ local function draw_toast()
     local line1_y = y1 + math.floor(8 * scale)
     local line2_y = line1_y + title_size + math.floor(3 * scale)
 
-    -- Category / Title Tag
     ass:new_event()
     ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         text_x, line1_y, cfg.font_face, title_size, current_toast.color, current_toast.title:upper()))
 
-    -- Message Body / Parameters
     ass:new_event()
     ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
-        text_x, line2_y, cfg.font_face, msg_size, cfg.color_white, current_toast.message))
+        text_x, line2_y, cfg.font_face, msg_size, cfg.color_white, disp_msg))
 
     overlay.data = ass.text
     overlay:update()
@@ -154,7 +192,6 @@ end
 -- Built-in Handlers
 -- =========================================================================
 
--- 1. GLSL Scaler Toggle & Notification (Keys F2, F3, F4)
 mp.register_script_message("custom-notify-scaler", function(name, path)
     local cur_shaders = mp.get_property_native("glsl-shaders") or {}
     local is_active = false
@@ -167,14 +204,12 @@ mp.register_script_message("custom-notify-scaler", function(name, path)
         end
     end
 
-    -- Remove active VSR hardware filter if present
     mp.commandv("vf", "remove", "@vsr")
 
     local SCALER_NAMES = { "NVScaler", "FSR", "SGSR" }
     local new_shaders = {}
 
     if is_active then
-        -- Remove this scaler, preserve other shaders (like FilmGrain)
         for _, s in ipairs(cur_shaders) do
             if type(s) == "string" and not s:find(shader_stem, 1, true) then
                 table.insert(new_shaders, s)
@@ -183,7 +218,6 @@ mp.register_script_message("custom-notify-scaler", function(name, path)
         mp.set_property_native("glsl-shaders", new_shaders)
         show_toast("UPSCALER", "OFF (Native)", "yellow", 1.8)
     else
-        -- Remove other scalers, keep non-scaler shaders, append new scaler
         for _, s in ipairs(cur_shaders) do
             if type(s) == "string" then
                 local is_scaler = false
@@ -204,8 +238,6 @@ mp.register_script_message("custom-notify-scaler", function(name, path)
     end
 end)
 
--- 1b. Independent GLSL Effect Toggle (Film Grain excluded, CRT, future shaders; Keys F6-F8)
--- Does not touch scalers or other effects: only adds/removes this one shader.
 mp.register_script_message("custom-notify-effect", function(name, path)
     local cur = mp.get_property_native("glsl-shaders") or {}
     local stem = path:match("([^/\\]+)%.glsl$") or path
@@ -225,7 +257,6 @@ mp.register_script_message("custom-notify-effect", function(name, path)
     end
 end)
 
--- 2. Real-Time Zoom with Magnification Percentage
 mp.register_script_message("custom-notify-zoom", function(delta)
     local step = tonumber(delta) or 0.10
     local z = mp.get_property_number("video-zoom", 0) + step
@@ -245,7 +276,6 @@ mp.register_script_message("custom-notify-zoom", function(delta)
     show_toast("ZOOM", desc, col, 1.2)
 end)
 
--- 3. Master Geometry Reset (Zoom, Pan & Border Alignment)
 mp.register_script_message("custom-notify-reset-geo", function()
     mp.set_property_number("video-zoom", 0)
     mp.set_property_number("video-pan-x", 0)
@@ -256,7 +286,6 @@ mp.register_script_message("custom-notify-reset-geo", function()
     show_toast("GEOMETRY", "Zoom, Pan & Alignment Reset (100% Center)", "yellow", 1.8)
 end)
 
--- 4. Master Volume Step Handler
 mp.register_script_message("custom-notify-volume", function(delta)
     local step = tonumber(delta) or 2
     local vol = mp.get_property_number("volume", 100) + step
@@ -271,6 +300,11 @@ end)
 
 mp.register_script_message("notify", show_toast)
 mp.observe_property("osd-dimensions", "native", function()
+    if hide_timer and hide_timer:is_enabled() then
+        draw_toast()
+    end
+end)
+mp.observe_property("user-data/audio-player-active", "bool", function()
     if hide_timer and hide_timer:is_enabled() then
         draw_toast()
     end

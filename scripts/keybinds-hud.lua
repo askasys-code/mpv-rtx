@@ -1,7 +1,7 @@
 -- =========================================================================
 -- MPV-RTX Dynamic Keybindings HUD (keybinds-hud.lua)
--- Real-Time Dynamic input.conf & input-bindings Parser
--- Zero-Maintenance: Auto-updates on input.conf edits with clean layout math
+-- Real-Time Dynamic input.conf & Active Mode Inspector
+-- Zero-Maintenance: Auto-updates on input.conf edits with auto-fit layout
 -- =========================================================================
 
 local mp = require("mp")
@@ -20,26 +20,39 @@ local col1_sections = {}
 local col2_sections = {}
 
 -- =========================================================================
--- Helper: Format Key Labels Cleanly
+-- Helpers: Sanitize ASS & Format Key Labels Cleanly
 -- =========================================================================
+
+local function sanitize_ass(str)
+    if not str then return "" end
+    str = tostring(str)
+    str = str:gsub("[\r\n]+", " ")
+    str = str:gsub("{", "("):gsub("}", ")")
+    str = str:gsub("\\", "/")
+    return str:match("^%s*(.-)%s*$") or ""
+end
 
 local function format_key(k)
     local parts = {}
     for part in k:gmatch("[^+]+") do
+        local up = part:upper()
         local p = part
-        if p == "MBTN_RIGHT"    then p = "R-Click"
-        elseif p == "MBTN_LEFT" then p = "L-Click"
-        elseif p == "MBTN_MID"  then p = "Mid-Click"
-        elseif p == "SPACE"     then p = "Space"
-        elseif p == "BS"        then p = "BS"
-        elseif p == "WHEEL_UP"  then p = "Wheel-Up"
-        elseif p == "WHEEL_DOWN"then p = "Wheel-Dn"
-        elseif p == "PGUP"      then p = "PgUp"
-        elseif p == "PGDWN"     then p = "PgDn"
-        elseif p == "LEFT"      then p = "Left"
-        elseif p == "RIGHT"     then p = "Right"
-        elseif p == "UP"        then p = "Up"
-        elseif p == "DOWN"      then p = "Down"
+        if up == "CTRL"             then p = "Ctrl"
+        elseif up == "ALT"          then p = "Alt"
+        elseif up == "SHIFT"        then p = "Shift"
+        elseif up == "MBTN_RIGHT"   then p = "R-Click"
+        elseif up == "MBTN_LEFT"    then p = "L-Click"
+        elseif up == "MBTN_MID"     then p = "Mid-Click"
+        elseif up == "SPACE"        then p = "Space"
+        elseif up == "BS"           then p = "BS"
+        elseif up == "WHEEL_UP"     then p = "Wheel-Up"
+        elseif up == "WHEEL_DOWN"   then p = "Wheel-Dn"
+        elseif up == "PGUP"         then p = "PgUp"
+        elseif up == "PGDWN"        then p = "PgDn"
+        elseif up == "LEFT"         then p = "Left"
+        elseif up == "RIGHT"        then p = "Right"
+        elseif up == "UP"           then p = "Up"
+        elseif up == "DOWN"         then p = "Down"
         end
         table.insert(parts, p)
     end
@@ -100,20 +113,24 @@ local function parse_keybindings()
         telemetry = { title = "TELEMETRY & MONITORS", items = {}, map = {} },
         geometry  = { title = "VIEWPORT & GEOMETRY",  items = {}, map = {} },
         playback  = { title = "PLAYBACK & TOOLS",     items = {}, map = {} },
+        disc      = { title = "OPTICAL DISC & ISO",   items = {}, map = {} },
+        image     = { title = "IMAGE VIEWER (ACTIVE)",items = {}, map = {} },
         custom    = { title = "CUSTOM SHORTCUTS",     items = {}, map = {} }
     }
 
     local function add_item(cat_name, item_id, key_str, desc, col)
         local cat = categories[cat_name]
         if not cat then return end
+        local k_clean = sanitize_ass(key_str)
+        local d_clean = sanitize_ass(desc)
         if not cat.map[item_id] then
-            local entry = { key_str = tostring(key_str or ""), desc = tostring(desc or ""), col = tostring(col or cfg.color_white) }
+            local entry = { key_str = k_clean, desc = d_clean, col = tostring(col or cfg.color_white) }
             cat.map[item_id] = entry
             table.insert(cat.items, entry)
         else
             local existing = cat.map[item_id]
-            if not existing.key_str:find(key_str, 1, true) and #existing.key_str < 16 then
-                existing.key_str = existing.key_str .. " / " .. key_str
+            if not existing.key_str:find(k_clean, 1, true) and #existing.key_str < 16 then
+                existing.key_str = existing.key_str .. " / " .. k_clean
             end
         end
     end
@@ -126,7 +143,7 @@ local function parse_keybindings()
                 local cmd, comment = rest:match("^(.-)%s*#%s*(.+)$")
                 cmd = (cmd or rest):match("^%s*(.-)%s*$")
 
-                if cmd ~= "ignore" then
+                if cmd ~= "ignore" and not cmd:find("toggle%-keybinds%-hud") then
                     local matched = false
 
                     -- =========================================================
@@ -241,12 +258,44 @@ local function parse_keybindings()
                     elseif cmd:find("video%-rotate") then
                         add_item("geometry", "rot", format_key(key), comment or "Rotate Video (90° / 270°)", cfg.color_white)
                         matched = true
-                    elseif cmd:find("video%-hflip") then
-                        add_item("geometry", "hflip", format_key(key), comment or "Horizontal Mirror (Flip)", cfg.color_white)
+                    elseif cmd:find("video%-hflip") or cmd:find("toggle%-hflip") then
+                        add_item("geometry", "hflip", format_key(key), comment or "Horizontal Mirror (Flip)", cfg.color_cyan)
                         matched = true
 
                     -- =========================================================
-                    -- 6. PLAYBACK & TOOLS
+                    -- 6. OPTICAL DISC & ISO
+                    -- =========================================================
+                    elseif cmd:find("toggle%-disc%-hud") then
+                        add_item("disc", "disc_hud", format_key(key), comment or "Open Disc & ISO Launcher Hub", cfg.color_green)
+                        matched = true
+                    elseif cmd:find("disc%-root%-menu") then
+                        add_item("disc", "disc_root", format_key(key), comment or "Jump to DVD / Blu-ray Root Menu", cfg.color_cyan)
+                        matched = true
+                    elseif cmd:find("disc%-popup%-menu") then
+                        add_item("disc", "disc_popup", format_key(key), comment or "Toggle Blu-ray Popup / Chapter Menu", cfg.color_cyan)
+                        matched = true
+                    elseif cmd:find("disc%-force%-menu") then
+                        add_item("disc", "disc_force", format_key(key), comment or "Force Disc Menu Controls", cfg.color_yellow)
+                        matched = true
+
+                    -- =========================================================
+                    -- 7. IMAGE VIEWER (Explicit input.conf bindings, if any)
+                    -- =========================================================
+                    elseif cmd:find("toggle%-image%-hud") then
+                        add_item("image", "img_hud", format_key(key), comment or "Image & EXIF Inspector", cfg.color_cyan)
+                        matched = true
+                    elseif cmd:find("image%-toggle%-1to1") then
+                        add_item("image", "img_1to1", format_key(key), comment or "Toggle 1:1 Native / Fit", cfg.color_green)
+                        matched = true
+                    elseif cmd:find("image%-toggle%-bg") then
+                        add_item("image", "img_bg", format_key(key), comment or "Toggle OLED / Checkerboard BG", cfg.color_cyan)
+                        matched = true
+                    elseif cmd:find("image%-reset") then
+                        add_item("image", "img_rst", format_key(key), comment or "Full Image Reset", cfg.color_yellow)
+                        matched = true
+
+                    -- =========================================================
+                    -- 8. PLAYBACK & TOOLS
                     -- =========================================================
                     elseif cmd:find("cycle%s+pause") then
                         add_item("playback", "pause", format_key(key), comment or "Play / Pause", cfg.color_green)
@@ -299,6 +348,17 @@ local function parse_keybindings()
         end
     end
 
+    -- Dynamically include active Image Viewer bindings when viewing still images
+    if mp.get_property_native("user-data/image-viewer-active") == true then
+        add_item("image", "img_pan_drag", "[L-Click Drag]", "Pan Image (when zoomed)", cfg.color_white)
+        add_item("image", "img_zoom_cur", "[Wheel]", "Zoom Toward Cursor", cfg.color_cyan)
+        add_item("image", "img_1to1", "[1]", "Toggle 1:1 Native / Fit", cfg.color_green)
+        add_item("image", "img_rst", "[0]", "Full Reset (Fit / 0° / Unflip)", cfg.color_yellow)
+        add_item("image", "img_nav", "[Left] / [Right]", "Prev / Next Image in Folder", cfg.color_white)
+        add_item("image", "img_bg", "[t]", "Toggle OLED / Checkerboard BG", cfg.color_cyan)
+        add_item("image", "img_hud", "[x]", "Image & EXIF Inspector HUD", cfg.color_cyan)
+    end
+
     -- =========================================================================
     -- Balanced Two-Column Distribution
     -- =========================================================================
@@ -324,11 +384,13 @@ local function parse_keybindings()
     push_sec(col1_sections, "scalers")
     push_sec(col1_sections, "grain")
     push_sec(col1_sections, "audio")
+    push_sec(col1_sections, "image")
 
     -- Right Column
     push_sec(col2_sections, "telemetry")
     push_sec(col2_sections, "geometry")
     push_sec(col2_sections, "playback")
+    push_sec(col2_sections, "disc")
     push_sec(col2_sections, "custom")
 end
 
@@ -374,7 +436,7 @@ local function draw_column(ass, cfg_theme, g, col_x1, col_x2, start_y, sections)
 end
 
 -- =========================================================================
--- Render HUD
+-- Render HUD (With Automatic Vertical Fit Protection)
 -- =========================================================================
 
 local function draw_hud()
@@ -383,22 +445,41 @@ local function draw_hud()
         return
     end
 
-    local d, scale = glass.begin_frame(overlay, cfg)
+    local draw_cfg = cfg
+    local d, scale = glass.begin_frame(overlay, draw_cfg)
     if not d then return end
 
-    local g = glass.metrics(scale, { header_gap = 12, bottom_pad = 22, pad_x = 22 })
+    local spacing = { header_gap = 12, bottom_pad = 22, pad_x = 22 }
+    local g = glass.metrics(scale, spacing)
     local h1 = get_column_height(g, col1_sections)
     local h2 = get_column_height(g, col2_sections)
     local max_block_h = math.max(h1, h2)
 
-    glass.draw(overlay, cfg, {
+    local header_h = g.title_size + g.subtitle_size + math.floor(8 * scale)
+    local est_box_h = g.top_pad + header_h + g.header_gap + max_block_h + g.bottom_pad
+    local max_avail_h = d.h - math.floor(40 * scale)
+
+    if est_box_h > max_avail_h and est_box_h > 0 and max_avail_h > 0 then
+        local fit_ratio = max_avail_h / est_box_h
+        draw_cfg = theme.derive({ ui_scale = cfg.ui_scale * fit_ratio })
+        d, scale = glass.begin_frame(overlay, draw_cfg)
+        if not d then return end
+        g = glass.metrics(scale, spacing)
+        h1 = get_column_height(g, col1_sections)
+        h2 = get_column_height(g, col2_sections)
+        max_block_h = math.max(h1, h2)
+    end
+
+    glass.draw(overlay, draw_cfg, {
         d = d, scale = scale,
         title = "KEYBINDINGS CHEATSHEET",
         subtitle = "NVIDIA Dark Glass Suite • Press [?] or [ESC] to Close",
         sections = {},
-        width = 860,
+        width = 880,
         anchor = "top-center",
-        header_gap = 12, bottom_pad = 22, pad_x = 22,
+        header_gap = spacing.header_gap,
+        bottom_pad = spacing.bottom_pad,
+        pad_x = spacing.pad_x,
         block = {
             height = function() return max_block_h end,
             draw = function(ass, _, x1, x2, cur_y)
@@ -411,8 +492,8 @@ local function draw_hud()
                 local c2_x1 = c1_x2 + col_gap
                 local c2_x2 = c2_x1 + col_w
 
-                draw_column(ass, cfg, g, c1_x1, c1_x2, cur_y, col1_sections)
-                draw_column(ass, cfg, g, c2_x1, c2_x2, cur_y, col2_sections)
+                draw_column(ass, draw_cfg, g, c1_x1, c1_x2, cur_y, col1_sections)
+                draw_column(ass, draw_cfg, g, c2_x1, c2_x2, cur_y, col2_sections)
             end
         }
     })
@@ -458,4 +539,11 @@ mp.add_forced_key_binding("?", "toggle-keybinds-question", toggle_hud)
 
 mp.observe_property("osd-dimensions", "native", function()
     if is_visible then draw_hud() end
+end)
+
+mp.observe_property("user-data/image-viewer-active", "bool", function()
+    if is_visible then
+        parse_keybindings()
+        draw_hud()
+    end
 end)

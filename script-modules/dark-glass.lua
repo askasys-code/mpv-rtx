@@ -7,7 +7,7 @@
 
 local M = {
     ui_scale        = 1.35,        -- User size multiplier (1.0 = normal, 1.35 = 4K recommended, 1.6 = TV)
-    font_face       = "Segoe UI",
+    font_face       = "IBM Plex Sans JP",
     color_green     = "00E676",    -- NVIDIA Green (Headers, Titles & Active items)
     color_cyan      = "00E5FF",    -- RivaTuner Cyan (Values, Clocks & Badges)
     color_yellow    = "00C8FF",    -- Amber Warning / Toggles
