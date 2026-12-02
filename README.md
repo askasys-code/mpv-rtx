@@ -8,7 +8,7 @@
 
 A videophile-grade mpv suite for Direct3D 11 and NVIDIA RTX, built on `vo=gpu-next`: zero-copy hardware decoding, judder-free pacing, RTX AI upscaling & True HDR, a manual film grain controller, a 3-tier CRT effect, handheld LCD, aged VHS and retro Bayer dither shaders, a pixel art mode, a full-window Audio Player with live FFT spectrum & synced lyrics, a cursor-centric Image Viewer with EXIF inspector, an Optical Disc / ISO hub, diagnostic HUDs, and a glassmorphism UI — all drawn as vector ASS overlays.
 
-<img width="3840" height="2160" alt="{05C12C6A-CC41-4814-91DD-260965ACBEE2}" src="https://github.com/user-attachments/assets/6f099302-a57b-4195-869b-371b57f223be" />
+<img width="3840" height="2160" alt="video" src="https://github.com/user-attachments/assets/b45b1426-dfce-4160-a775-dc20266da6d5" />
 
 ## 📑 Contents
 [Aesthetic](#-the-nvidia-dark-glass-aesthetic) · [Engine](#-core-engine) · [Upscaling](#-upscaling--hdr) · [Film Grain](#-film-grain-controller) · [CRT](#-crt-effect-f6-f8) · [Pixel Art](#-pixel-art-mode-f9) · [Retro & LCD](#-retro--handheld-effects-f10-f12) · [Audio Player](#-studio-audio-player--lyrics-a-c) · [Image Viewer](#-image-viewer--exif-inspector-x) · [Disc & ISO Hub](#-optical-disc--iso-hub-ctrld) · [HUDs](#-diagnostic-huds) · [OSC](#-bottom-bar-osc) · [Clip Maker](#-clip-maker-e) · [Shortcuts](#️-shortcuts) · [Install](#-installation) · [Structure](#-file-structure)
@@ -92,6 +92,8 @@ Independent aesthetic hardware shaders toggled cleanly via `custom-notify-effect
 | **`F12`** | **Retro Dither** (`RetroDither.glsl`) | Hardware color quantization & exact recursive 8×8 ordered Bayer dither (`MAIN` hook): supports `RGB555` (15-bit), `RGB444` (12-bit), `RGB333` (9-bit), and `RGB222` (6-bit) levels with adaptive virtual grid height (`MaxGridHeight`) and OLED-safe true blacks. |
 
 ## 🎵 Studio Audio Player & Lyrics (`a`, `c`)
+
+<img width="3840" height="2160" alt="audio" src="https://github.com/user-attachments/assets/2e342638-91ca-44db-9f6d-8030f33ab6d3" />
 
 Unified audio experience in `sound-monitor.lua` that adapts automatically to the loaded media:
 
