@@ -8,6 +8,7 @@
 --   * overlay.z = -10 so notification toasts always render brightly on top
 --   * Explicit on-screen keybind hints ([A], [C], [Shift+A], [B], [Shift+B])
 --   * Self-contained video function & keybinding lock in Audio Mode
+--   * Safe video filter isolation (never strips @vsr / @truehdr / @filmgrain)
 -- =========================================================================
 
 local mp = require("mp")
@@ -65,6 +66,8 @@ local last_margins = { l = 0, r = 0, t = 0, b = 0 }
 local saved_sub_vis = nil
 local last_loaded_path = nil
 local lavfi_owned = false
+local lavfi_global_set = false
+local audio_layout_owned = false
 local last_vf_cmd = nil
 local vo_spec = nil       -- Fixed canonical composite geometry (top slice)
 local blur_spec = nil     -- Fixed blur canvas geometry (bottom slice)
@@ -89,6 +92,7 @@ local video_keys_blocked = false
 local vis_cycle_bound = false
 local toggle_visualizer -- forward declaration
 local sync_audio_vf     -- forward declaration
+local reset_vo_margins  -- forward declaration
 
 local function is_mouse_over_osc_bar()
     local d = mp.get_property_native("osd-dimensions")
@@ -160,16 +164,118 @@ local function set_panscan_safe(val)
     end
 end
 
+local function has_foreign_vf()
+    for _, f in ipairs(mp.get_property_native("vf") or {}) do
+        if type(f) == "table" and f.label ~= "aud_crop" then
+            return true
+        end
+    end
+    return false
+end
+
+local function strip_foreign_vf()
+    local cur = mp.get_property_native("vf")
+    if type(cur) ~= "table" or #cur == 0 then return end
+    local kept, changed = {}, false
+    for _, f in ipairs(cur) do
+        if type(f) == "table" and f.label == "aud_crop" then
+            table.insert(kept, f)
+        else
+            changed = true
+        end
+    end
+    if changed then
+        is_internal_vf = true
+        mp.set_property_native("vf", kept)
+        is_internal_vf = false
+    end
+end
+
+local function clear_audio_vf()
+    if not last_vf_cmd and not util.vf_has("@aud_crop") then
+        last_vf_cmd = nil
+        return
+    end
+    last_vf_cmd = nil
+    if util.vf_has("@aud_crop") then
+        is_internal_vf = true
+        mp.commandv("vf", "remove", "@aud_crop")
+        is_internal_vf = false
+    end
+end
+
 local function set_audio_vf(cmd)
-    if cmd == last_vf_cmd and (mp.get_property("vf") or "") == cmd then return end
+    if not cmd or cmd == "" then
+        clear_audio_vf()
+        return
+    end
+    if cmd == last_vf_cmd and util.vf_has("@aud_crop") then return end
     last_vf_cmd = cmd
     is_internal_vf = true
-    mp.set_property("vf", cmd)
+    if util.vf_has("@aud_crop") then
+        mp.commandv("vf", "remove", "@aud_crop")
+    end
+    mp.commandv("vf", "append", cmd)
     is_internal_vf = false
 end
 
+local function release_audio_layout()
+    clear_audio_vf()
+    if audio_layout_owned then
+        audio_layout_owned = false
+        set_keepaspect_safe(true)
+        set_panscan_safe(0)
+        reset_vo_margins()
+    end
+end
+
+local function clear_global_lavfi()
+    if lavfi_global_set then
+        lavfi_global_set = false
+        if (mp.get_property("lavfi-complex", "") or "") ~= "" then
+            mp.set_property("lavfi-complex", "")
+        end
+    end
+end
+
+-- =========================================================================
+-- Track Detection Helpers (Needed early by sanitize_video_state)
+-- =========================================================================
+
+local function resolve_tracks()
+    local atrack = mp.get_property_native("current-tracks/audio")
+    local vtrack = mp.get_property_native("current-tracks/video")
+
+    if atrack == nil or vtrack == nil then
+        local fallback_art = nil
+        for _, track in ipairs(mp.get_property_native("track-list") or {}) do
+            if track.type == "video" and vtrack == nil then
+                if track.albumart ~= true then
+                    vtrack = track
+                elseif fallback_art == nil then
+                    fallback_art = track
+                end
+            elseif track.type == "audio" and atrack == nil then
+                atrack = track
+            end
+        end
+        if vtrack == nil then
+            vtrack = fallback_art
+        end
+    end
+
+    return vtrack, atrack
+end
+
+local function is_pure_audio_track()
+    local vtrack, atrack = resolve_tracks()
+    local is_audio = (atrack ~= nil) and (vtrack == nil or vtrack.albumart == true)
+    local has_art  = (vtrack ~= nil) and (vtrack.albumart == true)
+    return is_audio, has_art
+end
+
 local function sanitize_video_state()
-    if is_internal_video_reset then return end
+    if is_internal_video_reset or not is_pure_audio_track() then return end
     is_internal_video_reset = true
 
     if mp.get_property_native("user-data/video-monitor-active") then
@@ -193,11 +299,8 @@ local function sanitize_video_state()
         mp.set_property_native("glsl-shaders", {})
     end
 
-    local expected_vf = last_vf_cmd or ""
-    if (mp.get_property("vf") or "") ~= expected_vf then
-        is_internal_vf = true
-        mp.set_property("vf", expected_vf)
-        is_internal_vf = false
+    if has_foreign_vf() then
+        strip_foreign_vf()
     end
 
     if mp.get_property("scale") == "nearest" then
@@ -209,7 +312,7 @@ local function sanitize_video_state()
     if mp.get_property_number("video-pan-y", 0) ~= 0 then mp.set_property_number("video-pan-y", 0) end
     if mp.get_property_number("video-align-x", 0) ~= 0 then mp.set_property_number("video-align-x", 0) end
     if mp.get_property_number("video-align-y", 0) ~= 0 then mp.set_property_number("video-align-y", 0) end
-    if not user_hud_dismissed then
+    if not user_hud_dismissed and audio_layout_owned then
         set_panscan_safe(0)
     end
     if mp.get_property_number("video-rotate", 0) ~= 0 then mp.set_property_number("video-rotate", 0) end
@@ -272,9 +375,9 @@ local lyrics_state = {
     lines      = {},
 }
 
-local draw_hud -- forward declaration
+local draw_hud         -- forward declaration
 local reschedule_timer -- forward declaration
-local request_redraw -- forward declaration
+local request_redraw   -- forward declaration
 
 -- =========================================================================
 -- Helpers, UTF-8 Width & Telemetry Formatters
@@ -366,32 +469,8 @@ local function fit_text_width(str, fs, max_px)
 end
 
 -- =========================================================================
--- Track Detection & Viewport Geometry
+-- Viewport Geometry & Single-Init Master Filtergraph
 -- =========================================================================
-
-local function resolve_tracks()
-    local atrack = mp.get_property_native("current-tracks/audio")
-    local vtrack = mp.get_property_native("current-tracks/video")
-
-    if atrack == nil or vtrack == nil then
-        for _, track in ipairs(mp.get_property_native("track-list") or {}) do
-            if track.type == "video" and (vtrack == nil or (vtrack.albumart ~= true and track.albumart == true)) then
-                vtrack = track
-            elseif track.type == "audio" and atrack == nil then
-                atrack = track
-            end
-        end
-    end
-
-    return vtrack, atrack
-end
-
-local function is_pure_audio_track()
-    local vtrack, atrack = resolve_tracks()
-    local is_audio = (atrack ~= nil) and (vtrack == nil or vtrack.albumart == true)
-    local has_art  = (vtrack ~= nil) and (vtrack.albumart == true)
-    return is_audio, has_art
-end
 
 local function get_display_dims()
     local dw = mp.get_property_number("display-width", 0)
@@ -410,10 +489,6 @@ local function is_visualizer_video_active()
     if vis_opts.mode == "noalbumart" and vtrack ~= nil then return false end
     return (vtrack == nil or vtrack.albumart == true or vis_opts.mode == "force")
 end
-
--- =========================================================================
--- Single-Init Master Filtergraph (ZERO Audio Stutter on a / c / f / resize)
--- =========================================================================
 
 local function get_quality_params()
     if vis_opts.quality == "verylow" then
@@ -477,7 +552,7 @@ local function build_audio_master_graph(vtrack, has_lyrics)
 
     -- File WITH embedded album artwork [vid1]:
     -- Stack [top_hud] (artwork + spectrum) and [bot_blur] (ambient blurred fullscreen artwork)
-    -- ONCE per track; switching between HUD / Art-Only ('c') / Fullscreen Blur ('a') only updates vf crop.
+    -- ONCE per track; switching between HUD / Art-Only ('c') / Fullscreen Blur ('a') only updates @aud_crop.
     local sp = get_canonical_vo_spec(has_lyrics)
     local mw, mh = get_display_dims()
     local bw = sp.cw
@@ -525,14 +600,16 @@ local function update_blur_panscan()
     if not (user_hud_dismissed and not hud_enabled) then return end
     local is_audio, has_art = is_pure_audio_track()
     if not (is_audio and has_art and blur_spec) then
-        set_panscan_safe(0)
+        if audio_layout_owned then set_panscan_safe(0) end
         return
     end
     local d = mp.get_property_native("osd-dimensions")
     if not d or d.w <= 0 or d.h <= 0 then
+        audio_layout_owned = true
         set_panscan_safe(1.0)
         return
     end
+    audio_layout_owned = true
     local win_ar = d.w / d.h
     local blur_ar = blur_spec.w / blur_spec.h
     set_panscan_safe((win_ar <= blur_ar + 0.01) and 1.0 or 0.0)
@@ -542,13 +619,15 @@ end
 sync_audio_vf = function()
     local is_audio, has_art = is_pure_audio_track()
     if not is_audio then
-        set_audio_vf("")
+        release_audio_layout()
         return
     end
 
     if not lavfi_owned then
         return
     end
+
+    audio_layout_owned = true
 
     if has_art and vo_spec and blur_spec then
         if user_hud_dismissed or not hud_enabled then
@@ -570,7 +649,7 @@ sync_audio_vf = function()
     else
         -- Audio track without embedded artwork
         if hud_enabled and not user_hud_dismissed and vis_opts.enabled then
-            set_audio_vf("")
+            clear_audio_vf()
             set_keepaspect_safe(false)
             set_panscan_safe(0)
         else
@@ -611,6 +690,7 @@ local function init_lavfi_master(is_preload)
         if is_preload then
             mp.set_property("file-local-options/lavfi-complex", lavfi)
         else
+            lavfi_global_set = true
             mp.set_property("lavfi-complex", lavfi)
         end
     end
@@ -1275,7 +1355,7 @@ local function set_vo_margins(l, r, t, b)
     end
 end
 
-local function reset_vo_margins()
+reset_vo_margins = function()
     if math.abs(last_margins.l) > 1e-4 then
         last_margins.l = 0
         mp.set_property_number("video-margin-ratio-left", 0)
@@ -1682,6 +1762,7 @@ end
 -- =========================================================================
 
 local function draw_full_audio_player(d, scale, has_art)
+    audio_layout_owned = true
     local info = collect_audio_telemetry(true)
     local g = glass.metrics(scale, { pad_x = 22 })
 
@@ -2027,9 +2108,9 @@ local function draw_full_audio_player(d, scale, has_art)
         {
             title = "CONTROLS",
             items = {
-                { "Press [A]",         has_art and "Artwork Fullscreen" or "Hide Player HUD", cfg.color_white },
-                { "Press [C]",         vis_opts.enabled and "Disable Visualizer" or "Enable Visualizer", cfg.color_green },
-                { "Press [Shift+A]",   "Change Audio DSP", cfg.color_cyan },
+                { "Press [A]",             has_art and "Artwork Fullscreen" or "Hide Player HUD", cfg.color_white },
+                { "Press [C]",             vis_opts.enabled and "Disable Visualizer" or "Enable Visualizer", cfg.color_green },
+                { "Press [Shift+A]",       "Change Audio DSP", cfg.color_cyan },
                 { "Press [B] / [Shift+B]", "Bass Boost / Channel Solo", cfg.color_yellow },
             },
         },
@@ -2198,10 +2279,7 @@ draw_hud = function()
     if is_audio then
         draw_full_audio_player(d, scale, has_art)
     else
-        set_audio_vf("")
-        set_keepaspect_safe(true)
-        set_panscan_safe(0)
-        reset_vo_margins()
+        release_audio_layout()
         draw_compact_audio_hud(d, scale)
     end
 end
@@ -2261,10 +2339,9 @@ local function set_enabled(state, is_preload)
             init_lavfi_master(is_preload == true)
             sync_audio_vf()
         else
-            set_audio_vf("")
+            release_audio_layout()
         end
         sync_native_sub_suppression(active_audio_player and lyrics_state.has_lyrics and lyrics_visible)
-        apply_audio_filters_now()
         draw_hud()
         reschedule_timer()
     else
@@ -2272,18 +2349,14 @@ local function set_enabled(state, is_preload)
             redraw_timer:kill()
             redraw_timer = nil
         end
-        cancel_af_timer()
         active_interval = nil
         sync_native_sub_suppression(false)
-        reset_vo_margins()
         if is_audio then
+            reset_vo_margins()
             sync_audio_vf()
         else
-            set_audio_vf("")
-            set_keepaspect_safe(true)
-            set_panscan_safe(0)
+            release_audio_layout()
         end
-        apply_audio_filters_now()
         overlay:remove()
     end
 end
@@ -2331,6 +2404,11 @@ local function reset_track_audio_state()
     current_bass_idx = 1
     lyrics_visible   = true
     sync_native_sub_suppression(false)
+    if (mp.get_property("af") or "") ~= "" then
+        is_internal_af = true
+        mp.set_property("af", "")
+        is_internal_af = false
+    end
 end
 
 -- Mirrors mfcc64/visualizer.lua's visualizer_hook() lifecycle
@@ -2351,6 +2429,7 @@ local function visualizer_hook(is_preload)
     if cur_path ~= "" and cur_path ~= last_loaded_path then
         last_loaded_path = cur_path
         lavfi_owned = false
+        clear_global_lavfi()
         last_vf_cmd = nil
         vo_spec = nil
         blur_spec = nil
@@ -2381,7 +2460,8 @@ local function visualizer_hook(is_preload)
             request_redraw()
         end
     else
-        set_audio_vf("")
+        clear_global_lavfi()
+        release_audio_layout()
         if hud_enabled and audio_player_mode then
             set_enabled(false, false)
         end
@@ -2393,6 +2473,7 @@ local function on_file_loaded()
     if cur_path ~= last_loaded_path then
         last_loaded_path = cur_path
         lavfi_owned = false
+        clear_global_lavfi()
         last_vf_cmd = nil
         vo_spec = nil
         blur_spec = nil
@@ -2423,26 +2504,22 @@ mp.register_event("end-file", function()
     cancel_af_timer()
     last_loaded_path = nil
     lavfi_owned = false
-    last_vf_cmd = nil
+    clear_global_lavfi()
     vo_spec = nil
     blur_spec = nil
     user_hud_dismissed = false
-    set_audio_vf("")
-    set_keepaspect_safe(true)
-    set_panscan_safe(0)
+    release_audio_layout()
     sync_video_keyblock(false)
     sync_vis_cycle_key(false)
     set_enabled(false, false)
 end)
 mp.register_event("shutdown", function()
     cancel_af_timer()
-    set_audio_vf("")
-    set_keepaspect_safe(true)
-    set_panscan_safe(0)
+    clear_global_lavfi()
+    release_audio_layout()
     sync_video_keyblock(false)
     sync_vis_cycle_key(false)
     sync_native_sub_suppression(false)
-    reset_vo_margins()
 end)
 
 -- Keep video functions locked out if triggered externally while on an audio track
@@ -2460,10 +2537,9 @@ mp.observe_property("glsl-shaders", "native", function(_, val)
     if is_internal_video_reset or not is_pure_audio_track() then return end
     if type(val) == "table" and #val > 0 then sanitize_video_state() end
 end)
-mp.observe_property("vf", "string", function(_, val)
+mp.observe_property("vf", "native", function()
     if is_internal_vf or is_internal_video_reset or not is_pure_audio_track() then return end
-    local expected = last_vf_cmd or ""
-    if (val or "") ~= expected then
+    if has_foreign_vf() then
         sanitize_video_state()
     end
 end)
