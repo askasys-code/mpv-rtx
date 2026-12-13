@@ -195,4 +195,4 @@ mpv/
 
 If `mpv-rtx` has improved your media viewing experience and you'd like to support my ongoing development, maintenance, and feature updates, consider buying me a coffee:
 
-[![Buy Me a Coffee at ko-fi.com](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-ff5f5f?style=flat&logo=ko-fi&logoColor=white)](https://ko-fi.com/YOUR_USERNAME)
+[![Buy Me a Coffee at ko-fi.com](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-ff5f5f?style=flat&logo=ko-fi&logoColor=white)](https://ko-fi.com/askasys)
