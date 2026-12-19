@@ -211,15 +211,13 @@ mpv/
 
 ## 📜 Credits & License
 
-* **Core player:** [mpv](https://mpv.io), copyright mpv developers.
-* **Shaders & Inspiration:** NVIDIA NIS (NVIDIA), FidelityFX FSR (AMD), Snapdragon GSR (Qualcomm); GLSL ports by [agyild](https://github.com/agyild/mpv-shaders); spectrum visualizer architecture inspired by [mfcc64/mpv-scripts](https://github.com/mfcc64/mpv-scripts).
-* **Suite & Custom Shaders:** built and maintained by [askasys-code](https://github.com/askasys-code).
-* **License:** [MIT](LICENSE).
-
-* ---
+- **Core player**: mpv, copyright mpv developers.
+- **Shaders & Inspiration**: NVIDIA NIS (NVIDIA), FidelityFX FSR (AMD), Snapdragon GSR (Qualcomm); GLSL ports by agyild; spectrum visualizer architecture inspired by `mfcc64/mpv-scripts`.
+- **Suite & Custom Shaders**: built and maintained by `askasys-code`.
+- **License**: MIT.
 
 ### Support the Project
 
-If `mpv-rtx` has improved your media viewing experience and you'd like to support my ongoing development, maintenance, and feature updates, consider buying me a coffee:
+If `mpv-rtx` has improved your media viewing experience and you'd like to support ongoing development, maintenance, and feature updates, consider buying me a coffee on Ko-fi!
 
 [![Buy Me a Coffee at ko-fi.com](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-ff5f5f?style=flat&logo=ko-fi&logoColor=white)](https://ko-fi.com/askasys)
