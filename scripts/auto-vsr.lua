@@ -71,15 +71,28 @@ local function toggle_vsr(silent_rescale)
         return
     end
 
-    local raw_w = mp.get_property_native("width")
-    local raw_h = mp.get_property_native("height")
-    local video_w = mp.get_property_native("dwidth") or raw_w
-    local video_h = mp.get_property_native("dheight") or raw_h
+    local raw_w = mp.get_property_native("video-params/w") or mp.get_property_native("width")
+    local raw_h = mp.get_property_native("video-params/h") or mp.get_property_native("height")
+    local video_w = mp.get_property_native("video-params/dw") or mp.get_property_native("dwidth") or raw_w
+    local video_h = mp.get_property_native("video-params/dh") or mp.get_property_native("dheight") or raw_h
+
+    -- Account for active @downscale filter so VSR upscales from the downscaled size
+    local ds_factor = mp.get_property_number("user-data/downscale-factor", 1.0)
+    local ds_w = mp.get_property_number("user-data/downscale-w", 0)
+    local ds_h = mp.get_property_number("user-data/downscale-h", 0)
+    local is_ds = util.vf_has("@downscale") and ds_w > 0 and ds_h > 0 and ds_factor < 0.999
+    if is_ds then
+        raw_w = ds_w
+        raw_h = ds_h
+        video_w = math.floor((video_w or ds_w) * ds_factor + 0.5)
+        video_h = math.floor((video_h or ds_h) * ds_factor + 0.5)
+    end
 
     -- 1. If VSR filter is currently active and not an auto-rescale update, turn it OFF
     if is_vsr_active() and not silent_rescale then
         remove_vsr_filter()
-        toast("NVIDIA RTX VSR", string.format("OFF (Native: %dx%d)", raw_w or 0, raw_h or 0), "yellow", 2)
+        local label = is_ds and "Downscaled" or "Native"
+        toast("NVIDIA RTX VSR", string.format("OFF (%s: %dx%d)", label, raw_w or 0, raw_h or 0), "yellow", 2)
         return
     end
 
@@ -138,7 +151,7 @@ local function toggle_vsr(silent_rescale)
     local filter_cmd = string.format("%s:d3d11vpp=scaling-mode=nvidia:scale=%.2f", vsr_label, scale)
     mp.commandv("vf", "append", filter_cmd)
 
-    -- 6. VSR always first
+    -- 6. VSR always before True HDR
     if util.vf_has("@truehdr") then
         util.vf_remove("@truehdr", "@truehdr_fmt")
         mp.commandv("vf", "append", "@truehdr:d3d11vpp=nvidia-true-hdr")

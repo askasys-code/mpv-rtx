@@ -155,6 +155,12 @@ local function parse_keybindings()
                     elseif cmd:find("autovsr%-update") then
                         add_item("scalers", "vsr_up", format_key(key), comment or "Force VSR Rescale", cfg.color_white)
                         matched = true
+                    elseif cmd:find("cycle%-downscale") then
+                        add_item("scalers", "ds_cycle", format_key(key), comment or "Step Downscale Resolution", cfg.color_cyan)
+                        matched = true
+                    elseif cmd:find("downscale%-reset") then
+                        add_item("scalers", "ds_reset", format_key(key), comment or "Reset Downscale (Native)", cfg.color_yellow)
+                        matched = true
                     elseif cmd:find("custom%-notify%-scaler") then
                         local scaler_name = cmd:match("custom%-notify%-scaler%s+\"([^\"]+)\"") or "Shader"
                         add_item("scalers", "scaler_" .. scaler_name, format_key(key), comment or (scaler_name .. " Scaler"), cfg.color_cyan)

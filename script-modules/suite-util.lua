@@ -163,7 +163,7 @@ function M.dynamic_range_kind(peak_threshold)
 end
 
 -- Active GLSL shaders that actually scale/sharpen the image.
--- Empty tokens and the FilmGrain shader are ignored: grain is not an upscaler.
+-- Empty tokens and effect shaders are ignored: they are not upscalers.
 function M.scaler_shaders()
     local raw_shaders = mp.get_property_native("glsl-shaders") or {}
     local shaders = {}
@@ -172,8 +172,6 @@ function M.scaler_shaders()
             and not s:find("FilmGrain", 1, true)
             and not s:find("CRT", 1, true)
             and not s:find("LCD", 1, true)
-            and not s:find("VHS", 1, true)
-            and not s:find("RetroDither", 1, true)
             and not s:find("VHS", 1, true)
             and not s:find("RetroDither", 1, true)
             and not s:find("HFlip", 1, true) then

@@ -22,10 +22,20 @@ local function is_scaler_shader(s)
     return type(s) == "string" and (s:find("NVScaler", 1, true) or s:find("FSR", 1, true) or s:find("SGSR", 1, true))
 end
 
--- Display size of the video (aspect applied, rotation honoured)
+-- Display size of the video (aspect applied, rotation & active @downscale honoured)
 local function video_display_size()
     local dw = mp.get_property_number("video-params/dw", 0)
     local dh = mp.get_property_number("video-params/dh", 0)
+
+    local vf_str = mp.get_property("vf") or ""
+    if vf_str:find("@downscale", 1, true) then
+        local ds_factor = mp.get_property_number("user-data/downscale-factor", 1.0)
+        if ds_factor > 0 and ds_factor < 0.999 then
+            dw = math.floor(dw * ds_factor + 0.5)
+            dh = math.floor(dh * ds_factor + 0.5)
+        end
+    end
+
     local rot = mp.get_property_number("video-params/rotate", 0) or 0
     if rot % 180 == 90 then dw, dh = dh, dw end
     return dw, dh
@@ -96,12 +106,13 @@ mp.register_script_message("pixelart-toggle", function()
     set_mode(mode % #MODES + 1)
 end)
 
--- Re-snap on window / video size changes while Integer mode is active
+-- Re-snap on window / video / downscale size changes while Integer mode is active
 local function on_geometry() if MODES[mode] == "integer" then apply_zoom() end end
 mp.observe_property("osd-width", "number", on_geometry)
 mp.observe_property("osd-height", "number", on_geometry)
 mp.observe_property("video-params/dw", "number", on_geometry)
 mp.observe_property("video-params/dh", "number", on_geometry)
+mp.observe_property("user-data/downscale-factor", "number", on_geometry)
 
 -- Master Reset (or anything else) restoring the scaler ends the mode silently
 mp.observe_property("scale", "string", function(_, v)

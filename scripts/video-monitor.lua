@@ -42,7 +42,7 @@ local function format_clean_container(raw_fmt)
     if f:find("flac") then return "FLAC" end
     if f:find("ogg") then return "OGG" end
     if f:find("avi") then return "AVI" end
-    
+
     local first = raw_fmt:match("^([^,]+)")
     return first and first:upper() or raw_fmt:upper()
 end
@@ -87,54 +87,70 @@ end
 -- Format bitrates into clean Mbps / kbps
 local format_bitrate = util.format_bitrate
 
--- Resolve dynamic effective resolution (Detects active RTX VSR & GLSL upscalers in real-time)
+-- Resolve dynamic effective resolution (Detects active Downscale, RTX VSR & GLSL upscalers in real-time)
 local function get_resolution_info()
-    local src_w = mp.get_property_number("width", 0)
-    local src_h = mp.get_property_number("height", 0)
+    local src_w = mp.get_property_number("video-params/w", 0)
+    local src_h = mp.get_property_number("video-params/h", 0)
+    if src_w <= 0 or src_h <= 0 then
+        src_w = mp.get_property_number("width", 0)
+        src_h = mp.get_property_number("height", 0)
+    end
     if src_w <= 0 or src_h <= 0 then return "N/A", cfg.color_white end
 
-    local out_w = src_w
-    local out_h = src_h
+    local has_ds = util.vf_has("@downscale")
+    local ds_w = mp.get_property_number("user-data/downscale-w", 0)
+    local ds_h = mp.get_property_number("user-data/downscale-h", 0)
+    local ds_pct = mp.get_property_number("user-data/downscale-pct", 100)
+    local eff_w = (has_ds and ds_w > 0) and ds_w or src_w
+    local eff_h = (has_ds and ds_h > 0) and ds_h or src_h
+
+    local out_w = eff_w
+    local out_h = eff_h
 
     -- Check hardware RTX VSR / d3d11vpp video filters
     local has_vsr = util.has_vsr()
 
     local vop = mp.get_property_native("video-out-params")
-    local vop_w = (vop and vop.w) and vop.w or src_w
-    local vop_h = (vop and vop.h) and vop.h or src_h
+    local vop_w = (vop and vop.w) and vop.w or eff_w
+    local vop_h = (vop and vop.h) and vop.h or eff_h
 
     -- Check neural & spatial GLSL upscalers (NIS, FSR, SGSR)
     -- FilmGrain.glsl is NOT a scaler: scaler_shaders() ignores it
     local has_shaders = #util.scaler_shaders() > 0
 
-    if has_vsr and vop_h > src_h then
+    if has_vsr and vop_h > eff_h then
         out_w = vop_w
         out_h = vop_h
     elseif has_shaders then
         local dims = mp.get_property_native("osd-dimensions")
-        if dims and dims.w and dims.w > 0 and src_w > 0 then
+        if dims and dims.w and dims.w > 0 and eff_w > 0 then
             local vid_w = dims.w - (dims.ml or 0) - (dims.mr or 0)
-            local scale_factor = vid_w / src_w
+            local scale_factor = vid_w / eff_w
             if scale_factor > 1.05 then
-                out_w = math.floor(src_w * scale_factor + 0.5)
-                out_h = math.floor(src_h * scale_factor + 0.5)
+                out_w = math.floor(eff_w * scale_factor + 0.5)
+                out_h = math.floor(eff_h * scale_factor + 0.5)
             end
         end
     end
 
     -- Normalize common 4K / 1440p / 1080p targets
-    if out_h > (src_h + 10) then
+    if out_h > (eff_h + 10) then
         if math.abs(out_h - 2160) <= 25 then
             out_h = 2160
-            out_w = math.floor(2160 * (src_w / src_h) + 0.5)
+            out_w = math.floor(2160 * (eff_w / eff_h) + 0.5)
         elseif math.abs(out_h - 1440) <= 20 then
             out_h = 1440
-            out_w = math.floor(1440 * (src_w / src_h) + 0.5)
+            out_w = math.floor(1440 * (eff_w / eff_h) + 0.5)
         elseif math.abs(out_h - 1080) <= 15 then
             out_h = 1080
-            out_w = math.floor(1080 * (src_w / src_h) + 0.5)
+            out_w = math.floor(1080 * (eff_w / eff_h) + 0.5)
+        end
+        if has_ds and ds_w > 0 and ds_h > 0 then
+            return string.format("%dx%d -> %dx%d (DS %d%%)", eff_w, eff_h, out_w, out_h, ds_pct), cfg.color_green
         end
         return string.format("%dx%d -> %dx%d", src_w, src_h, out_w, out_h), cfg.color_green
+    elseif has_ds and ds_w > 0 and ds_h > 0 then
+        return string.format("%dx%d -> %dx%d (%d%%)", src_w, src_h, ds_w, ds_h, ds_pct), cfg.color_yellow
     else
         return string.format("%dx%d", src_w, src_h), cfg.color_white
     end
@@ -146,7 +162,7 @@ local function get_diagnostics_data()
     local filename = mp.get_property("filename") or mp.get_property("media-title") or "Unknown Media"
     local raw_format = mp.get_property("file-format") or ""
     local file_format = format_clean_container(raw_format)
-    
+
     local file_size_num = mp.get_property_number("file-size", 0)
     local file_size_str = (file_size_num > 0) and string.format("%.1f MB", file_size_num / (1024 * 1024)) or "N/A"
 
@@ -195,8 +211,12 @@ local function get_diagnostics_data()
     local res_str, res_col = get_resolution_info()
 
     -- Aspect Ratio (SAR / DAR)
-    local w = mp.get_property_number("width", 0)
-    local h = mp.get_property_number("height", 0)
+    local w = mp.get_property_number("video-params/w", 0)
+    local h = mp.get_property_number("video-params/h", 0)
+    if w <= 0 or h <= 0 then
+        w = mp.get_property_number("width", 0)
+        h = mp.get_property_number("height", 0)
+    end
     local ar_str = "N/A"
     if w > 0 and h > 0 then
         local ar = w / h
@@ -250,10 +270,6 @@ local function get_diagnostics_data()
     end
 
     -- Film Grain row: native AV1 FGS, GLSL grain, both, or N/A when nothing is active
-    --   AV1 FGS / AV1 FGS (Medium)   native grain present in the stream (strength shown when recognized)
-    --   Stripped / OFF          native grain present but removed by the strip filter
-    --   GLSL Medium             FilmGrain.glsl preset active
-    --   AV1 FGS (Light) + GLSL Heavy   both active
     local grain_parts = {}
     local grain_col = cfg.color_gray
 
@@ -367,6 +383,6 @@ mp.observe_property("pause", "bool", hud.request_redraw)
 mp.observe_property("vf", "native", hud.request_redraw)
 mp.observe_property("glsl-shaders", "native", hud.request_redraw)
 mp.observe_property("video-out-params", "native", hud.request_redraw)
+mp.observe_property("user-data/downscale-factor", "native", hud.request_redraw)
 mp.observe_property("user-data/av1-fgs-tier", "native", hud.request_redraw)
 mp.observe_property("user-data/film-grain-tag", "native", hud.request_redraw)
-mp.observe_property("video-bitrate", "number", hud.request_redraw)

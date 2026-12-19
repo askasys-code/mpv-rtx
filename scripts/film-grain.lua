@@ -5,7 +5,6 @@
 -- =========================================================================
 
 local mp = require("mp")
-local utils = require("mp.utils")
 package.path = ((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\][^/\\]*$") or ".") .. "/../script-modules/?.lua;"
     .. (mp.command_native({ "expand-path", "~~/script-modules/?.lua" }) or "") .. ";" .. package.path
 local util = require("suite-util")
@@ -86,10 +85,6 @@ local function scan_needles_in_data(data, needles)
 end
 
 -- ---- AV1 Sequence Header parser -------------------------------------------
--- film_grain_params_present (last flag of the Sequence Header OBU) tells whether the
--- stream carries film grain synthesis data. It is read from the av1C / CodecPrivate
--- config OBUs (MKV / MP4) or from an in-band Sequence Header after a Temporal Delimiter.
-
 local function read_bits(st, n)
     local v = 0
     for _ = 1, n do
@@ -233,10 +228,6 @@ local function find_fgs_flag(data)
     return nil
 end
 
--- Publishes detection result:
---   tier "None"    no film grain data in the stream
---   tier "Present" stream carries film grain synthesis data (strength unknown)
---   tier "Light" / "Medium" / "Heavy"  present, and matching a known strength profile
 local function inspect_av1_grain_profile_impl()
     if not is_av1_stream() then
         av1_grain_info = { has_fgs = false, tier = "None", std_val = 0.0 }
@@ -254,17 +245,18 @@ local function inspect_av1_grain_profile_impl()
         av1_grain_info = { has_fgs = false, tier = "None", std_val = 0.0 }
         return
     end
-    local head = f:read(2097152) or ""
-    local tail
-    local size = f:seek("end")
-    if size and size > 4194304 then
-        f:seek("set", size - 1048576)
-        tail = f:read(1048576)
+    -- Reduced blocking read: 512 KB head, and only read 256 KB tail if header wasn't found
+    local head = f:read(524288) or ""
+    local flag = find_fgs_flag(head)
+    if flag == nil then
+        local size = f:seek("end")
+        if size and size > 786432 then
+            f:seek("set", size - 262144)
+            local tail = f:read(262144)
+            if tail then flag = find_fgs_flag(tail) end
+        end
     end
     f:close()
-
-    local flag = find_fgs_flag(head)
-    if flag == nil and tail then flag = find_fgs_flag(tail) end
 
     -- Optional tier refinement from known SVT-AV1 / grav1synth parameter signatures
     local tier = nil
@@ -283,8 +275,6 @@ local function inspect_av1_grain_profile_impl()
     end
 end
 
--- Wrapper: scan the stream, then publish the native FGS tier for the HUDs
--- ("None" | "Light" | "Medium" | "Heavy" in user-data/av1-fgs-tier)
 local function inspect_av1_grain_profile()
     inspect_av1_grain_profile_impl()
     mp.set_property_native("user-data/av1-fgs-tier", av1_grain_info.tier)
@@ -345,7 +335,8 @@ local function toggle_av1_grain()
         mp.set_property_native("user-data/film-grain-tag", "FGS: ON")
         toast("AV1 GRAIN", "ENABLED (Hardware Synthesis)", "green", 2)
     else
-        mp.commandv("vf", "append", grain_filter_def)
+        -- Prepend so grain metadata is stripped BEFORE @downscale / @vsr / @truehdr
+        mp.commandv("vf", "prepend", grain_filter_def)
         mp.set_property_native("user-data/film-grain-tag", "FGS: OFF")
         toast("AV1 GRAIN", "DISABLED (Metadata Stripped)", "yellow", 2)
     end

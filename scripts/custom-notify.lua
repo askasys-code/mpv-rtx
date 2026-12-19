@@ -12,6 +12,7 @@ package.path = ((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\][
     .. (mp.command_native({ "expand-path", "~~/script-modules/?.lua" }) or "") .. ";" .. package.path
 local theme = require("dark-glass")
 local glass = require("glass-card")
+local util = require("suite-util")
 
 local cfg = theme.derive({
     bg_alpha      = "30",         -- ~82% dark glass opacity (toast-specific)
@@ -204,7 +205,7 @@ mp.register_script_message("custom-notify-scaler", function(name, path)
         end
     end
 
-    mp.commandv("vf", "remove", "@vsr")
+    util.vf_remove("@vsr", "@vsr_fmt")
 
     local SCALER_NAMES = { "NVScaler", "FSR", "SGSR" }
     local new_shaders = {}

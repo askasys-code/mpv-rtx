@@ -1,18 +1,16 @@
 -- =========================================================================
--- MPV Modern Bottom Bar & Interactive Controller (V3.7 Unified Suite)
+-- MPV Modern Bottom Bar & Interactive Controller (V4.0 Unified Suite)
 -- NVIDIA Dark Glass Aesthetic, Live Badges & Zero-Conflict Window Dragging
 -- Controls: |◀ (Prev), ▶ / ❚❚ (Play), ▶| (Next), Seekbar, Rotate, Flip & Vol
 -- Auto-pinned seamlessly beneath sound-monitor.lua during Audio Player mode
 -- =========================================================================
 
 local mp = require("mp")
-local utils = require("mp.utils")
 local assdraw = require("mp.assdraw")
 -- Shared modules: <config>/script-modules/ (resolved from this script's folder, works in portable_config)
 package.path = ((debug.getinfo(1, "S").source:gsub("^@", "")):match("^(.*)[/\\][^/\\]*$") or ".") .. "/../script-modules/?.lua;"
     .. (mp.command_native({ "expand-path", "~~/script-modules/?.lua" }) or "") .. ";" .. package.path
 local theme = require("dark-glass")
-local glass = require("glass-card")
 local util = require("suite-util")
 
 -- Visual Configuration & Styling (Matches suite monitors 1:1)
@@ -34,6 +32,7 @@ local is_hover_bar = false
 local drag_ratio = 0.0
 local last_seek_ratio = -1
 local last_seek_time = 0
+local last_disp_sec = -1
 local nav_lock_until = 0
 local mouse_x, mouse_y = -1, -1
 
@@ -42,6 +41,43 @@ local active_menu = nil
 
 -- Wheel Scroll Bindings State
 local wheel_bound = false
+
+-- Reactive Property Cache (Eliminates per-frame IPC stalls in draw_bar / MOUSE_MOVE)
+local cache = {
+    d              = nil,
+    vf_str         = "",
+    shaders        = {},
+    flip_on        = false,
+    shader_kind    = nil,
+    has_ds         = false,
+    has_vsr        = false,
+    has_truehdr    = false,
+    fgs_stripped   = false,
+    chapters       = {},
+    media_title    = "No Media",
+    dur            = 0,
+    pos            = 0,
+    is_paused      = false,
+    vol            = 100,
+    is_mute        = false,
+    cache_secs     = 0,
+    scale_prop     = "lanczos",
+    rot_deg        = 0,
+    hwdec          = "no",
+    syn_tag        = nil,
+    ds_w           = 0,
+    ds_h           = 0,
+    ds_pct         = 100,
+    badge_str      = "",
+    audio_label    = "No Audio",
+    sub_label      = "Sub Off",
+    audio_pinned   = false,
+    clip_active    = false,
+    image_active   = false,
+    disc_active    = false,
+    disc_force     = false,
+    disc_hud       = false,
+}
 
 -- Geometry Hitbox Tracking
 local bar_layout = {
@@ -64,36 +100,30 @@ local menu_layout = {
     items = {}
 }
 
--- Forward declaration
+-- Forward declarations
 local draw_bar
+local rebuild_badges
+
+local function sanitize_ass(str)
+    if not str then return "" end
+    local s = tostring(str):gsub("[\r\n]+", " "):gsub("{", "("):gsub("}", ")")
+    return s:match("^%s*(.-)%s*$") or ""
+end
 
 local function point_in_box(x, y, box)
     return box.x2 > box.x1 and x >= box.x1 and x <= box.x2 and y >= box.y1 and y <= box.y2
 end
 
 local function is_audio_player_pinned()
-    return mp.get_property_native("user-data/audio-player-active") == true
+    return cache.audio_pinned
 end
 
 local function is_osc_suppressed()
-    return (mp.get_property_native("user-data/clip-maker-active") == true)
-        or (mp.get_property_native("user-data/image-viewer-active") == true)
+    return cache.clip_active or cache.image_active
 end
 
 local function is_disc_menu_interactive()
-    local active = mp.get_property_native("disc-menu-active")
-    local forced = mp.get_property_native("user-data/disc-menu-force")
-    return ((active == true or active == "yes") or forced == true)
-        and not mp.get_property_native("user-data/disc-hud-active")
-end
-
-local function is_hflip_active()
-    for _, s in ipairs(mp.get_property_native("glsl-shaders") or {}) do
-        if type(s) == "string" and s:find("HFlip", 1, true) then
-            return true
-        end
-    end
-    return false
+    return (cache.disc_active or cache.disc_force) and (not cache.disc_hud)
 end
 
 local function cancel_idle_check()
@@ -173,74 +203,45 @@ end
 
 -- Format seconds into clean HH:MM:SS or MM:SS
 local format_time = util.format_time.auto
-
 local truncate_string = util.truncate_string
 
--- Resolve active video / image resolution badge
-local function get_resolution_badge()
-    local vtrack = mp.get_property_native("current-tracks/video")
-    if not vtrack or vtrack.albumart then return nil, nil end
-
-    local src_w = mp.get_property_number("width", 0)
-    local src_h = mp.get_property_number("height", 0)
-    if src_w <= 0 or src_h <= 0 then return nil, nil end
-
-    local has_vsr = util.has_vsr()
-    local vop = mp.get_property_native("video-out-params")
-    local vop_w = (vop and vop.w) and vop.w or src_w
-    local vop_h = (vop and vop.h) and vop.h or src_h
-
-    if has_vsr and vop_h > (src_h + 10) then
-        return string.format("%dx%d -> %dx%d", src_w, src_h, vop_w, vop_h), cfg.color_green
-    end
-
-    return string.format("%dx%d", src_w, src_h), cfg.color_cyan
+-- Parse vf string once whenever vf changes
+local function update_vf_cache(val)
+    local vf_str = type(val) == "string" and val or (mp.get_property("vf") or "")
+    cache.vf_str       = vf_str
+    cache.has_ds       = vf_str:find("@downscale", 1, true) ~= nil
+    cache.has_vsr      = (vf_str:find("@vsr", 1, true) or vf_str:find("scaling-mode=nvidia", 1, true)) ~= nil
+    cache.has_truehdr  = (vf_str:find("@truehdr", 1, true) or vf_str:find("nvidia-true-hdr", 1, true)) ~= nil
+    cache.fgs_stripped = (vf_str:find("@filmgrain", 1, true) or vf_str:find("film-grain=no", 1, true)) ~= nil
 end
 
--- Resolve active dynamic range state
-local DYNAMIC_RANGE_BADGES = {
-    truehdr = { "RTX TRUE HDR", "color_green" },
-    pq      = { "HDR10 (PQ)",   "color_cyan" },
-    hlg     = { "HDR (HLG)",    "color_cyan" },
-    bt2020  = { "BT.2020",      "color_cyan" },
-    sdr     = { "SDR",          "color_gray" },
-}
+-- Parse glsl-shaders once whenever shader list changes
+local function update_shader_cache(list)
+    local shaders = type(list) == "table" and list or (mp.get_property_native("glsl-shaders") or {})
+    cache.shaders = shaders
 
-local function get_dynamic_range_badge()
-    local entry = DYNAMIC_RANGE_BADGES[util.dynamic_range_kind(1.05)]
-    return entry[1], cfg[entry[2]]
-end
-
--- Resolve active upscaler engine
-local UPSCALER_BADGES = {
-    vsr  = { "RTX VSR", "color_green" },
-    nis  = { "NIS",     "color_cyan" },
-    fsr  = { "FSR 1.0", "color_cyan" },
-    sgsr = { "SGSR",    "color_cyan" },
-    glsl = { "GLSL",    "color_cyan" },
-}
-
-local function get_active_upscaler_badge()
-    local entry = UPSCALER_BADGES[util.upscaler_kind() or ""]
-    if entry then return entry[1], cfg[entry[2]] end
-
-    local base_scale = (mp.get_property("scale") or "LANCZOS"):upper()
-    return base_scale, cfg.color_gray
-end
-
--- Find chapter name at given timestamp
-local function get_chapter_title_at(time_sec)
-    local chapters = mp.get_property_native("chapter-list") or {}
-    if #chapters == 0 then return nil end
-    local current_title = nil
-    for _, ch in ipairs(chapters) do
-        if ch.time and ch.time <= time_sec then
-            current_title = ch.title
-        else
-            break
+    local flip = false
+    local kind = nil
+    for _, s in ipairs(shaders) do
+        if type(s) == "string" and s:match("%S") then
+            if s:find("HFlip", 1, true) then
+                flip = true
+            elseif not s:find("FilmGrain", 1, true)
+                and not s:find("CRT", 1, true)
+                and not s:find("LCD", 1, true)
+                and not s:find("VHS", 1, true)
+                and not s:find("RetroDither", 1, true) then
+                if not kind then
+                    if s:find("NVScaler", 1, true) then kind = "nis"
+                    elseif s:find("FSR", 1, true) then kind = "fsr"
+                    elseif s:find("SGSR", 1, true) then kind = "sgsr"
+                    else kind = "glsl" end
+                end
+            end
         end
     end
-    return current_title
+    cache.flip_on = flip
+    cache.shader_kind = kind
 end
 
 -- Format audio channels cleanly
@@ -259,64 +260,219 @@ local function format_channels(ch)
     return s
 end
 
--- Clean Audio label
-local function get_clean_audio_label()
+-- Refresh cached audio track label
+local function refresh_audio_label()
     local atrack = mp.get_property_native("current-tracks/audio")
-    if not atrack then return "No Audio" end
-
+    if not atrack then
+        cache.audio_label = "No Audio"
+        return
+    end
     local ch = atrack["audio-channels"] or atrack.demux_channel_count or mp.get_property("audio-params/channels")
     local ch_str = format_channels(ch)
-
-    local lang = atrack.lang or ""
-    lang = lang:match("^%s*(.-)%s*$"):upper()
-    if lang == "UND" or lang == "UNK" or lang == "UNKNOWN" then
-        lang = ""
-    end
-
-    if lang ~= "" then
-        return lang .. " • " .. ch_str
-    else
-        return ch_str
-    end
+    local lang = (atrack.lang or ""):match("^%s*(.-)%s*$"):upper()
+    if lang == "UND" or lang == "UNK" or lang == "UNKNOWN" then lang = "" end
+    cache.audio_label = sanitize_ass(truncate_string((lang ~= "") and (lang .. " • " .. ch_str) or ch_str, 26))
 end
 
--- Clean Subtitle label
-local function get_clean_sub_label()
+-- Refresh cached subtitle track label
+local function refresh_sub_label()
     local subtrack = mp.get_property_native("current-tracks/sub")
     local sid = mp.get_property("sid")
     if not subtrack or sid == "no" or sid == nil then
-        return "Sub Off"
+        cache.sub_label = "Sub Off"
+        return
     end
-
-    local lang = subtrack.lang or ""
-    lang = lang:match("^%s*(.-)%s*$"):upper()
-    if lang == "UND" or lang == "UNK" or lang == "UNKNOWN" then
-        lang = ""
-    end
-
-    local title = subtrack.title or ""
-    title = title:match("^%s*(.-)%s*$")
+    local lang = (subtrack.lang or ""):match("^%s*(.-)%s*$"):upper()
+    if lang == "UND" or lang == "UNK" or lang == "UNKNOWN" then lang = "" end
+    local title = (subtrack.title or ""):match("^%s*(.-)%s*$")
     if subtrack.forced and not title:lower():find("forced") then
         title = (title ~= "") and (title .. " (Forced)") or "Forced"
     end
-
+    local out
     if lang ~= "" then
-        if title ~= "" then
-            return lang .. " • " .. title
-        else
-            return lang
-        end
+        out = (title ~= "") and (lang .. " • " .. title) or lang
     else
-        if title ~= "" then
-            return title
-        else
-            return "Sub " .. tostring(subtrack.id or 1)
+        out = (title ~= "") and title or ("Sub " .. tostring(subtrack.id or 1))
+    end
+    cache.sub_label = sanitize_ass(truncate_string(out, 26))
+end
+
+local DYNAMIC_RANGE_BADGES = {
+    truehdr = { "RTX TRUE HDR", "color_green" },
+    pq      = { "HDR10 (PQ)",   "color_cyan" },
+    hlg     = { "HDR (HLG)",    "color_cyan" },
+    bt2020  = { "BT.2020",      "color_cyan" },
+    sdr     = { "SDR",          "color_gray" },
+}
+
+local UPSCALER_BADGES = {
+    vsr  = { "RTX VSR", "color_green" },
+    nis  = { "NIS",     "color_cyan" },
+    fsr  = { "FSR 1.0", "color_cyan" },
+    sgsr = { "SGSR",    "color_cyan" },
+    glsl = { "GLSL",    "color_cyan" },
+}
+
+-- Rebuild telemetry badge string only when an underlying property changes
+rebuild_badges = function()
+    local badge_parts = {}
+
+    local vtrack = mp.get_property_native("current-tracks/video")
+    if vtrack and not vtrack.albumart then
+        local src_w = mp.get_property_number("video-params/w", 0)
+        local src_h = mp.get_property_number("video-params/h", 0)
+        if src_w <= 0 or src_h <= 0 then
+            src_w = mp.get_property_number("width", 0)
+            src_h = mp.get_property_number("height", 0)
+        end
+        if src_w > 0 and src_h > 0 then
+            local eff_w = (cache.has_ds and cache.ds_w > 0) and cache.ds_w or src_w
+            local eff_h = (cache.has_ds and cache.ds_h > 0) and cache.ds_h or src_h
+            local vop = mp.get_property_native("video-out-params")
+            local vop_w = (vop and vop.w) and vop.w or eff_w
+            local vop_h = (vop and vop.h) and vop.h or eff_h
+
+            local out_w, out_h = eff_w, eff_h
+            if cache.has_vsr and vop_h > (eff_h + 10) then
+                out_w, out_h = vop_w, vop_h
+            elseif cache.shader_kind and cache.d and cache.d.w and cache.d.w > 0 then
+                local vid_w = cache.d.w - (cache.d.ml or 0) - (cache.d.mr or 0)
+                local scale_factor = vid_w / eff_w
+                if scale_factor > 1.05 then
+                    out_w = math.floor(eff_w * scale_factor + 0.5)
+                    out_h = math.floor(eff_h * scale_factor + 0.5)
+                end
+            end
+
+            local res_tag, res_col
+            if out_h > (eff_h + 10) then
+                if math.abs(out_h - 2160) <= 25 then
+                    out_h = 2160
+                    out_w = math.floor(2160 * (eff_w / eff_h) + 0.5)
+                elseif math.abs(out_h - 1440) <= 20 then
+                    out_h = 1440
+                    out_w = math.floor(1440 * (eff_w / eff_h) + 0.5)
+                elseif math.abs(out_h - 1080) <= 15 then
+                    out_h = 1080
+                    out_w = math.floor(1080 * (eff_w / eff_h) + 0.5)
+                end
+                res_tag, res_col = string.format("%dx%d -> %dx%d", eff_w, eff_h, out_w, out_h), cfg.color_green
+            elseif cache.has_ds and cache.ds_w > 0 and cache.ds_h > 0 then
+                res_tag, res_col = string.format("%dx%d -> %dx%d", src_w, src_h, cache.ds_w, cache.ds_h), cfg.color_yellow
+            else
+                res_tag, res_col = string.format("%dx%d", src_w, src_h), cfg.color_cyan
+            end
+            table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", res_col, res_tag))
+        end
+
+        if cache.has_ds then
+            table.insert(badge_parts, string.format("{\\c&H%s&}[DS %d%%]", cfg.color_yellow, cache.ds_pct))
         end
     end
+
+    if cache.rot_deg ~= 0 then
+        table.insert(badge_parts, string.format("{\\c&H%s&}[ROT %d°]", cfg.color_yellow, cache.rot_deg))
+    end
+    if cache.flip_on then
+        table.insert(badge_parts, string.format("{\\c&H%s&}[FLIP]", cfg.color_green))
+    end
+
+    local hw_on = (cache.hwdec ~= "" and cache.hwdec ~= "no")
+    table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", hw_on and cfg.color_green or cfg.color_gray, hw_on and "HW" or "SW"))
+
+    if cache.fgs_stripped then
+        table.insert(badge_parts, string.format("{\\c&H%s&}[AV1 FGS OFF]", cfg.color_yellow))
+    end
+    if type(cache.syn_tag) == "string" and cache.syn_tag ~= "" and cache.syn_tag ~= "OFF" then
+        table.insert(badge_parts, string.format("{\\c&H%s&}[GPU GRAIN %s]", cfg.color_green, sanitize_ass(cache.syn_tag:upper())))
+    end
+
+    local u_kind = cache.has_vsr and "vsr" or cache.shader_kind
+    local u_entry = UPSCALER_BADGES[u_kind or ""]
+    if u_entry then
+        table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", cfg[u_entry[2]], u_entry[1]))
+    else
+        table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", cfg.color_gray, (cache.scale_prop or "LANCZOS"):upper()))
+    end
+
+    local dr_kind = "sdr"
+    if cache.has_truehdr then
+        dr_kind = "truehdr"
+    else
+        local gamma = mp.get_property("video-params/gamma") or ""
+        local sig_peak = mp.get_property_number("video-params/sig-peak", 1.0)
+        local colormatrix = mp.get_property("video-params/colormatrix") or ""
+        if gamma == "pq" then dr_kind = "pq"
+        elseif gamma == "hlg" then dr_kind = "hlg"
+        elseif sig_peak > 1.05 or colormatrix:find("bt.2020") then dr_kind = "bt2020" end
+    end
+    local dr_entry = DYNAMIC_RANGE_BADGES[dr_kind]
+    table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", cfg[dr_entry[2]], dr_entry[1]))
+
+    cache.badge_str = table.concat(badge_parts, "   ")
+end
+
+-- Coalesced rebuilds eliminate 10-15x observer storms on file-loaded / vf updates
+local schedule_badge_rebuild = util.coalesce(function()
+    rebuild_badges()
+    if is_visible then request_render() end
+end)
+
+local schedule_track_labels = util.coalesce(function()
+    refresh_audio_label()
+    refresh_sub_label()
+    if is_visible then request_render() end
+end)
+
+-- Find chapter name at given timestamp (uses cached chapter list)
+local function get_chapter_title_at(time_sec)
+    local chapters = cache.chapters
+    if not chapters or #chapters == 0 then return nil end
+    local current_title = nil
+    for _, ch in ipairs(chapters) do
+        if ch.time and ch.time <= time_sec then
+            current_title = ch.title
+        else
+            break
+        end
+    end
+    return current_title
+end
+
+local function refresh_all_caches()
+    cache.d            = mp.get_property_native("osd-dimensions")
+    cache.chapters     = mp.get_property_native("chapter-list") or {}
+    cache.media_title  = sanitize_ass(truncate_string(mp.get_property("media-title") or mp.get_property("filename/no-ext") or "No Media", 42))
+    cache.dur          = mp.get_property_number("duration", 0)
+    cache.pos          = mp.get_property_number("time-pos", 0)
+    cache.is_paused    = mp.get_property_bool("pause", false)
+    cache.vol          = mp.get_property_number("volume", 100)
+    cache.is_mute      = mp.get_property_bool("mute", false)
+    cache.cache_secs   = mp.get_property_number("demuxer-cache-duration", 0)
+    cache.scale_prop   = mp.get_property("scale") or "lanczos"
+    cache.rot_deg      = mp.get_property_number("video-rotate", 0) or 0
+    cache.hwdec        = mp.get_property("hwdec-current") or "no"
+    cache.syn_tag      = mp.get_property_native("user-data/film-grain-tag")
+    cache.ds_w         = mp.get_property_number("user-data/downscale-w", 0)
+    cache.ds_h         = mp.get_property_number("user-data/downscale-h", 0)
+    cache.ds_pct       = mp.get_property_number("user-data/downscale-pct", 100)
+    cache.audio_pinned = mp.get_property_native("user-data/audio-player-active") == true
+    cache.clip_active  = mp.get_property_native("user-data/clip-maker-active") == true
+    cache.image_active = mp.get_property_native("user-data/image-viewer-active") == true
+    local disc_raw     = mp.get_property_native("disc-menu-active")
+    cache.disc_active  = (disc_raw == true or disc_raw == "yes")
+    cache.disc_force   = mp.get_property_native("user-data/disc-menu-force") == true
+    cache.disc_hud     = mp.get_property_native("user-data/disc-hud-active") == true
+
+    update_vf_cache()
+    update_shader_cache()
+    refresh_audio_label()
+    refresh_sub_label()
+    rebuild_badges()
 end
 
 -- =========================================================================
--- Render Loop Engine
+-- Render Loop Engine (Zero heavy IPC calls inside draw_bar!)
 -- =========================================================================
 
 draw_bar = function()
@@ -325,10 +481,17 @@ draw_bar = function()
         return
     end
 
-    local d, scale = glass.begin_frame(overlay, cfg)
-    if not d then return end
+    local d = cache.d
+    if not d or d.w == 0 or d.h == 0 then
+        d = mp.get_property_native("osd-dimensions")
+        cache.d = d
+        if not d or d.w == 0 or d.h == 0 then return end
+    end
 
-    -- Bar Geometry (Floating at bottom center)
+    overlay.res_x = d.w
+    overlay.res_y = d.h
+    local scale = math.max(1.0, d.h / 1080) * (cfg.ui_scale or 1.0)
+
     local pad_x = math.floor(20 * scale)
     local margin_x = math.floor(24 * scale)
     local margin_bottom = math.floor(18 * scale)
@@ -363,11 +526,9 @@ draw_bar = function()
     ass:draw_stop()
 
     -- Media Title & Telemetry Header Row
-    local media_title = mp.get_property("media-title") or mp.get_property("filename/no-ext") or "No Media"
     local title_fs = math.floor(11.5 * scale)
     local info_y = y1 + math.floor(10 * scale)
 
-    -- Vector Diamond Header
     local d_rad = math.max(3, math.floor(3 * scale))
     local d_cx = x1 + pad_x + d_rad
     local d_cy = info_y + math.floor(title_fs * 0.55)
@@ -384,51 +545,11 @@ draw_bar = function()
 
     ass:new_event()
     ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
-        d_cx + d_rad + math.floor(6 * scale), info_y, cfg.font_face, title_fs, cfg.color_white, truncate_string(media_title, 42)))
-
-    -- Right Telemetry Badges (Resolution, Transform, HW Decode, Grain, Scaler & HDR)
-    local res_tag, res_col = get_resolution_badge()
-    local upscaler_tag, upscaler_col = get_active_upscaler_badge()
-    local hdr_tag, hdr_col = get_dynamic_range_badge()
-    local badge_fs = math.floor(10 * scale)
-
-    local hwdec = mp.get_property("hwdec-current") or "no"
-    local hw_tag = (hwdec ~= "" and hwdec ~= "no") and "HW" or "SW"
-    local hw_col = (hwdec ~= "" and hwdec ~= "no") and cfg.color_green or cfg.color_gray
-
-    local is_fgs_stripped = util.fgs_stripped()
-    local rot_deg = mp.get_property_number("video-rotate", 0) or 0
-    local flip_on = is_hflip_active()
-
-    local badge_parts = {}
-    if res_tag then
-        table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", res_col, res_tag))
-    end
-    if rot_deg ~= 0 then
-        table.insert(badge_parts, string.format("{\\c&H%s&}[ROT %d°]", cfg.color_yellow, rot_deg))
-    end
-    if flip_on then
-        table.insert(badge_parts, string.format("{\\c&H%s&}[FLIP]", cfg.color_green))
-    end
-    table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", hw_col, hw_tag))
-
-    -- Grain badges (shown only when active, never guessed)
-    if is_fgs_stripped then
-        table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", cfg.color_yellow, "AV1 FGS OFF"))
-    end
-    local syn_tag = mp.get_property_native("user-data/film-grain-tag")
-    if type(syn_tag) == "string" and syn_tag ~= "" and syn_tag ~= "OFF" then
-        table.insert(badge_parts, string.format("{\\c&H%s&}[GPU GRAIN %s]", cfg.color_green, syn_tag:upper()))
-    end
-
-    table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", upscaler_col, upscaler_tag))
-    table.insert(badge_parts, string.format("{\\c&H%s&}[%s]", hdr_col, hdr_tag))
-
-    local badge_str = table.concat(badge_parts, "   ")
+        d_cx + d_rad + math.floor(6 * scale), info_y, cfg.font_face, title_fs, cfg.color_white, cache.media_title))
 
     ass:new_event()
     ass:append(string.format("{\\an9\\pos(%d,%d)\\fn%s\\b1\\fs%d\\bord1\\3c&H000000&\\shad1}%s",
-        x2 - pad_x, info_y, cfg.font_face, badge_fs, badge_str))
+        x2 - pad_x, info_y, cfg.font_face, math.floor(10 * scale), cache.badge_str))
 
     -- 3. Interactive Seekbar Geometry
     local sb_x1 = x1 + pad_x
@@ -440,8 +561,8 @@ draw_bar = function()
     bar_layout.sb_x1, bar_layout.sb_y1 = sb_x1, sb_y1
     bar_layout.sb_x2, bar_layout.sb_y2 = sb_x2, sb_y2
 
-    local pos = mp.get_property_number("time-pos", 0)
-    local dur = mp.get_property_number("duration", 0)
+    local pos = cache.pos
+    local dur = cache.dur
     local effective_ratio = is_dragging_seek and drag_ratio or ((dur > 0) and math.min(1.0, math.max(0.0, pos / dur)) or 0)
 
     -- Background Track
@@ -453,7 +574,7 @@ draw_bar = function()
     ass:draw_stop()
 
     -- Cache Ahead Buffer Line (Cyan)
-    local cache_secs = mp.get_property_number("demuxer-cache-duration", 0)
+    local cache_secs = cache.cache_secs
     if dur > 0 and cache_secs > 0 and not is_dragging_seek then
         local cache_prog = math.min(1.0, (pos + cache_secs) / dur)
         local cache_x = sb_x1 + math.floor((sb_x2 - sb_x1) * cache_prog)
@@ -487,7 +608,7 @@ draw_bar = function()
     ass:draw_stop()
 
     -- Chapter Markers
-    local chapters = mp.get_property_native("chapter-list") or {}
+    local chapters = cache.chapters
     if dur > 0 and #chapters > 0 then
         for _, ch in ipairs(chapters) do
             if ch.time and ch.time > 0 and ch.time < dur then
@@ -505,7 +626,7 @@ draw_bar = function()
     -- 4. Playback Controls & Status Row
     local ctrl_y = y1 + math.floor(46 * scale)
     local ctrl_h = math.floor(22 * scale)
-    local is_paused = mp.get_property_bool("pause", false)
+    local is_paused = cache.is_paused
     local play_symbol = is_paused and "▶" or "❚❚"
     local play_col = is_paused and cfg.color_yellow or cfg.color_green
 
@@ -518,22 +639,18 @@ draw_bar = function()
     bar_layout.btn_prev.x2 = sb_x1 + btn_w
     bar_layout.btn_prev.y2 = ctrl_y + ctrl_h
 
-    local is_hover_prev = point_in_box(mouse_x, mouse_y, bar_layout.btn_prev)
-    local prev_col = is_hover_prev and cfg.color_cyan or cfg.color_white
-
+    local prev_col = point_in_box(mouse_x, mouse_y, bar_layout.btn_prev) and cfg.color_cyan or cfg.color_white
     ass:new_event()
-    ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
-        bar_layout.btn_prev.x1 + math.floor(btn_w / 2), ctrl_y + math.floor(ctrl_h / 2), cfg.font_face, math.floor(12 * scale), prev_col, "|◀"))
+    ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}|◀",
+        bar_layout.btn_prev.x1 + math.floor(btn_w / 2), ctrl_y + math.floor(ctrl_h / 2), cfg.font_face, math.floor(12 * scale), prev_col))
 
-    -- 4b. Play/Pause Button Hitbox & Render
+    -- 4b. Play/Pause Button
     bar_layout.btn_play.x1 = bar_layout.btn_prev.x2 + btn_gap
     bar_layout.btn_play.y1 = ctrl_y
     bar_layout.btn_play.x2 = bar_layout.btn_play.x1 + btn_w
     bar_layout.btn_play.y2 = ctrl_y + ctrl_h
 
-    local is_hover_play = point_in_box(mouse_x, mouse_y, bar_layout.btn_play)
-    local effective_play_col = is_hover_play and cfg.color_cyan or play_col
-
+    local effective_play_col = point_in_box(mouse_x, mouse_y, bar_layout.btn_play) and cfg.color_cyan or play_col
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         bar_layout.btn_play.x1 + math.floor(btn_w / 2), ctrl_y + math.floor(ctrl_h / 2), cfg.font_face, math.floor(13 * scale), effective_play_col, play_symbol))
@@ -544,12 +661,10 @@ draw_bar = function()
     bar_layout.btn_next.x2 = bar_layout.btn_next.x1 + btn_w
     bar_layout.btn_next.y2 = ctrl_y + ctrl_h
 
-    local is_hover_next = point_in_box(mouse_x, mouse_y, bar_layout.btn_next)
-    local next_col = is_hover_next and cfg.color_cyan or cfg.color_white
-
+    local next_col = point_in_box(mouse_x, mouse_y, bar_layout.btn_next) and cfg.color_cyan or cfg.color_white
     ass:new_event()
-    ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
-        bar_layout.btn_next.x1 + math.floor(btn_w / 2), ctrl_y + math.floor(ctrl_h / 2), cfg.font_face, math.floor(12 * scale), next_col, "▶|"))
+    ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}▶|",
+        bar_layout.btn_next.x1 + math.floor(btn_w / 2), ctrl_y + math.floor(ctrl_h / 2), cfg.font_face, math.floor(12 * scale), next_col))
 
     -- 4d. Real-time Timestamps
     local display_time = is_dragging_seek and (effective_ratio * dur) or pos
@@ -563,16 +678,14 @@ draw_bar = function()
     ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         time_x, ctrl_y + math.floor(1 * scale), cfg.font_face, math.floor(11.5 * scale), cfg.color_cyan, time_str))
 
-    -- Estimated right boundary of timestamp block for narrow-window collision guard
     local left_end_x = time_x + math.floor(((dur >= 3600) and 215 or 185) * scale)
 
     -- Right Controls: Clickable Volume Slider, Track Selectors & Video Transform Pills
-    local vol = mp.get_property_number("volume", 100)
-    local is_mute = mp.get_property_bool("mute", false)
+    local vol = cache.vol
+    local is_mute = cache.is_mute
     local vol_col = is_mute and cfg.color_red or cfg.color_yellow
     local vol_str = is_mute and "[MUTED]" or string.format("VOL %d%%", math.floor(vol + 0.5))
 
-    -- Volume Slider Dimensions (Clickable & Draggable)
     local vs_w = math.floor(62 * scale)
     local vs_h = math.max(3, math.floor(4.5 * scale))
     local vs_x2 = sb_x2
@@ -585,7 +698,6 @@ draw_bar = function()
     bar_layout.vol_slider.y1 = vs_y1 - math.floor(8 * scale)
     bar_layout.vol_slider.y2 = vs_y2 + math.floor(8 * scale)
 
-    -- Volume Text Button (Mute Toggle)
     local vt_w = math.floor(64 * scale)
     local vt_x2 = vs_x1 - math.floor(6 * scale)
     local vt_x1 = vt_x2 - vt_w
@@ -599,7 +711,6 @@ draw_bar = function()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         vt_x1 + math.floor(vt_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10.5 * scale), is_hover_vol and cfg.color_cyan or vol_col, vol_str))
 
-    -- Render Volume Slider Background
     ass:new_event()
     ass:append(string.format("{\\an7\\bord0\\shad0\\c&H%s&\\alpha&H80&}", cfg.color_dark_box))
     ass:pos(0, 0)
@@ -607,7 +718,6 @@ draw_bar = function()
     ass:round_rect_cw(vs_x1, vs_y1, vs_x2, vs_y2, 2 * scale)
     ass:draw_stop()
 
-    -- Render Volume Slider Level
     local vol_ratio = math.max(0.0, math.min(1.0, (is_mute and 0 or vol) / 100))
     local cur_vol_x = vs_x1 + math.floor((vs_x2 - vs_x1) * vol_ratio)
     if cur_vol_x > vs_x1 then
@@ -619,7 +729,6 @@ draw_bar = function()
         ass:draw_stop()
     end
 
-    -- Volume Slider Knob
     local v_knob_r = math.floor(3.5 * scale)
     local v_knob_cy = math.floor((vs_y1 + vs_y2) / 2)
     ass:new_event()
@@ -629,11 +738,9 @@ draw_bar = function()
     ass:round_rect_cw(cur_vol_x - v_knob_r, v_knob_cy - v_knob_r, cur_vol_x + v_knob_r, v_knob_cy + v_knob_r, v_knob_r)
     ass:draw_stop()
 
-    -- Dynamic Track Labels
-    local audio_label = truncate_string(get_clean_audio_label(), 26)
-    local sub_label   = truncate_string(get_clean_sub_label(), 26)
+    local audio_label = cache.audio_label
+    local sub_label   = cache.sub_label
 
-    -- Adaptive button widths
     local sub_btn_w = math.max(math.floor(70 * scale), math.floor((#sub_label * 6.5 + 18) * scale))
     bar_layout.btn_sub.x2 = vt_x1 - math.floor(10 * scale)
     bar_layout.btn_sub.x1 = bar_layout.btn_sub.x2 - sub_btn_w
@@ -646,22 +753,18 @@ draw_bar = function()
     bar_layout.btn_audio.y1 = ctrl_y
     bar_layout.btn_audio.y2 = ctrl_y + ctrl_h
 
-    local is_hover_sub   = point_in_box(mouse_x, mouse_y, bar_layout.btn_sub)
-    local is_hover_audio = point_in_box(mouse_x, mouse_y, bar_layout.btn_audio)
-    local sub_btn_col    = is_hover_sub and cfg.color_cyan or ((active_menu == "sub") and cfg.color_green or cfg.color_white)
-    local audio_btn_col  = is_hover_audio and cfg.color_cyan or ((active_menu == "audio") and cfg.color_green or cfg.color_white)
+    local sub_btn_col   = point_in_box(mouse_x, mouse_y, bar_layout.btn_sub) and cfg.color_cyan or ((active_menu == "sub") and cfg.color_green or cfg.color_white)
+    local audio_btn_col = point_in_box(mouse_x, mouse_y, bar_layout.btn_audio) and cfg.color_cyan or ((active_menu == "audio") and cfg.color_green or cfg.color_white)
 
-    -- Render Subtitle Button
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}[%s]",
         bar_layout.btn_sub.x1 + math.floor(sub_btn_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10 * scale), sub_btn_col, sub_label))
 
-    -- Render Audio Button
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
         bar_layout.btn_audio.x1 + math.floor(audio_btn_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10 * scale), audio_btn_col, audio_label))
 
-    -- Video Transform Pills: [-90°], [+90°], [FLIP] (Video mode only, hidden in Music Player & tight windows)
+    -- Video Transform Pills: [-90°], [+90°], [FLIP]
     local pill_h = math.floor(20 * scale)
     local pill_y1 = ctrl_y
     local pill_y2 = pill_y1 + pill_h
@@ -696,9 +799,9 @@ draw_bar = function()
 
     if not is_audio_player_pinned() and (bar_layout.btn_audio.x1 - left_end_x) >= needed_w then
         local rx = bar_layout.btn_audio.x1 - math.floor(10 * scale)
-        rx = draw_pill_btn(bar_layout.btn_flip,  rx,            flip_w, "FLIP", flip_on,      cfg.color_green)  - pill_gap
-        rx = draw_pill_btn(bar_layout.btn_rot_r, rx,            rot_w,  "+90°", rot_deg ~= 0, cfg.color_yellow) - pill_gap
-        draw_pill_btn(     bar_layout.btn_rot_l, rx,            rot_w,  "-90°", false,        cfg.color_yellow)
+        rx = draw_pill_btn(bar_layout.btn_flip,  rx, flip_w, "FLIP", cache.flip_on,      cfg.color_green)  - pill_gap
+        rx = draw_pill_btn(bar_layout.btn_rot_r, rx, rot_w,  "+90°", cache.rot_deg ~= 0, cfg.color_yellow) - pill_gap
+        draw_pill_btn(     bar_layout.btn_rot_l, rx, rot_w,  "-90°", false,              cfg.color_yellow)
     else
         bar_layout.btn_flip  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
         bar_layout.btn_rot_r = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
@@ -714,7 +817,7 @@ draw_bar = function()
 
         local chapter_title = get_chapter_title_at(hover_time)
         if chapter_title and chapter_title ~= "" then
-            tip_str = tip_str .. " • " .. truncate_string(chapter_title, 22)
+            tip_str = tip_str .. " • " .. sanitize_ass(truncate_string(chapter_title, 22))
         end
 
         local tip_w = math.floor((#tip_str * 6.5 + 20) * scale)
@@ -811,7 +914,6 @@ draw_bar = function()
         menu_layout.x1, menu_layout.y1 = mx1, my1
         menu_layout.x2, menu_layout.y2 = mx2, my2
 
-        -- Menu Container Background
         ass:new_event()
         ass:append(string.format("{\\an7\\bord0\\shad0\\c&H0A0A0A&\\alpha&H%s&}", cfg.bg_alpha))
         ass:pos(0, 0)
@@ -819,7 +921,6 @@ draw_bar = function()
         ass:round_rect_cw(mx1, my1, mx2, my2, 6 * scale)
         ass:draw_stop()
 
-        -- Top Green Accent
         ass:new_event()
         ass:append(string.format("{\\an7\\bord0\\shad0\\c&H%s&\\alpha&H10&}", cfg.color_green))
         ass:pos(0, 0)
@@ -827,13 +928,11 @@ draw_bar = function()
         ass:rect_cw(mx1, my1, mx2, my1 + math.max(2, math.floor(2.5 * scale)))
         ass:draw_stop()
 
-        -- Menu Title Header
         local m_cur_y = my1 + menu_pad
         ass:new_event()
         ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
             mx1 + menu_pad, m_cur_y, cfg.font_face, math.floor(11 * scale), cfg.color_green, menu_title))
 
-        -- Divider
         m_cur_y = m_cur_y + math.floor(16 * scale)
         ass:new_event()
         ass:append("{\\an7\\bord0\\shad0\\c&HFFFFFF&\\alpha&HD0&}")
@@ -844,7 +943,6 @@ draw_bar = function()
 
         m_cur_y = m_cur_y + math.floor(6 * scale)
 
-        -- Render Track List Items
         for _, item in ipairs(track_items) do
             local iy1 = m_cur_y
             local iy2 = iy1 + item_h
@@ -867,7 +965,7 @@ draw_bar = function()
             local bullet = item.is_active and "● " or "○ "
             local bullet_col = item.is_active and cfg.color_green or cfg.color_gray
             local text_col = item.is_active and cfg.color_white or (is_hover and cfg.color_cyan or cfg.color_gray)
-            local item_str = truncate_string(item.label, 36)
+            local item_str = sanitize_ass(truncate_string(item.label, 36))
 
             ass:new_event()
             ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s{\\c&H%s&}%s",
@@ -892,22 +990,26 @@ local function show_bar()
     end
 
     cancel_idle_check()
+    local was_hidden = not is_visible
     is_visible = true
-    request_render()
 
     if hide_timer then
         hide_timer:kill()
         hide_timer = nil
     end
 
+    if was_hidden then
+        draw_bar()       -- Instant open on first frame (no 16ms delay)
+    else
+        request_render()
+    end
+
     schedule_autohide()
 end
 
--- Mouse Click Handler
 local function on_mouse_press()
     if not is_visible or is_osc_suppressed() then return end
 
-    -- 1. Check Popup Menu Item Selection
     if active_menu then
         local clicked_item = false
         for _, item in ipairs(menu_layout.items) do
@@ -933,7 +1035,6 @@ local function on_mouse_press()
         end
     end
 
-    -- 2. Previous Track Button
     if point_in_box(mouse_x, mouse_y, bar_layout.btn_prev) then
         nav_lock_until = mp.get_time() + 1.0
         is_hover_bar = true
@@ -942,14 +1043,12 @@ local function on_mouse_press()
         return
     end
 
-    -- 3. Play/Pause Button
     if point_in_box(mouse_x, mouse_y, bar_layout.btn_play) then
         mp.commandv("cycle", "pause")
         show_bar()
         return
     end
 
-    -- 4. Next Track Button
     if point_in_box(mouse_x, mouse_y, bar_layout.btn_next) then
         nav_lock_until = mp.get_time() + 1.0
         is_hover_bar = true
@@ -958,7 +1057,6 @@ local function on_mouse_press()
         return
     end
 
-    -- 5. Video Transform Pills (-90°, +90°, Flip)
     if point_in_box(mouse_x, mouse_y, bar_layout.btn_rot_l) then
         mp.commandv("no-osd", "cycle-values", "video-rotate", "270", "180", "90", "0")
         toast("ROTATION", string.format("%d°", mp.get_property_number("video-rotate", 0) or 0), "cyan", 1.8)
@@ -979,41 +1077,36 @@ local function on_mouse_press()
         return
     end
 
-    -- 6. Volume Mute Toggle Button
     if point_in_box(mouse_x, mouse_y, bar_layout.btn_vol) then
         mp.commandv("cycle", "mute")
         show_bar()
         return
     end
 
-    -- 7. Volume Slider Bar Click/Drag
     if point_in_box(mouse_x, mouse_y, bar_layout.vol_slider) then
         local vs = bar_layout.vol_slider
         is_dragging_vol = true
         local v_ratio = math.max(0.0, math.min(1.0, (mouse_x - vs.x1) / (vs.x2 - vs.x1)))
         mp.commandv("set", "volume", math.floor(v_ratio * 100 + 0.5))
-        if mp.get_property_bool("mute", false) then
+        if cache.is_mute then
             mp.set_property_bool("mute", false)
         end
         show_bar()
         return
     end
 
-    -- 8. Audio Menu Toggle
     if point_in_box(mouse_x, mouse_y, bar_layout.btn_audio) then
         active_menu = (active_menu == "audio") and nil or "audio"
         show_bar()
         return
     end
 
-    -- 9. Subtitle Menu Toggle
     if point_in_box(mouse_x, mouse_y, bar_layout.btn_sub) then
         active_menu = (active_menu == "sub") and nil or "sub"
         show_bar()
         return
     end
 
-    -- 10. Seekbar Scrubbing Trigger
     local sb = bar_layout
     if mouse_x >= sb.sb_x1 and mouse_x <= sb.sb_x2 and mouse_y >= (sb.sb_y1 - 14) and mouse_y <= (sb.sb_y2 + 14) then
         active_menu = nil
@@ -1027,7 +1120,6 @@ local function on_mouse_press()
     end
 end
 
--- Immediate Release Handler
 local function on_mouse_release()
     if is_dragging_seek then
         is_dragging_seek = false
@@ -1046,7 +1138,6 @@ local function on_mouse_release()
     end
 end
 
--- Intelligent Left Click Dispatcher (Separates Window Dragging from OSD Controls)
 local function handle_mouse_left(e)
     if is_osc_suppressed() then return end
 
@@ -1061,7 +1152,6 @@ local function handle_mouse_left(e)
         if is_visible and (is_hover_bar or is_dragging_seek or is_dragging_vol or active_menu) then
             on_mouse_press()
         else
-            -- Clicked on the video canvas -> trigger native window dragging cleanly
             pcall(mp.command, "begin-vo-dragging")
         end
     elseif e.event == "up" then
@@ -1069,10 +1159,9 @@ local function handle_mouse_left(e)
     end
 end
 
--- Prevent accidental fullscreen when double-clicking inside the OSC bar or popup menu
 local function handle_mouse_left_dbl()
     if is_osc_suppressed() then
-        if mp.get_property_native("user-data/clip-maker-active") == true then
+        if cache.clip_active then
             mp.commandv("cycle", "fullscreen")
         end
         return
@@ -1095,14 +1184,7 @@ local function handle_mouse_left_dbl()
     mp.commandv("cycle", "fullscreen")
 end
 
--- Non-blocking mouse movement handler
 local function on_mouse_move()
-    local x, y = mp.get_mouse_pos()
-    mouse_x, mouse_y = x, y
-
-    local d = mp.get_property_native("osd-dimensions")
-    if not d or d.h == 0 then return end
-
     if is_osc_suppressed() then
         hide_bar()
         return
@@ -1114,6 +1196,17 @@ local function on_mouse_move()
         return
     end
 
+    local d = cache.d
+    if not d or d.h == 0 then
+        d = mp.get_property_native("osd-dimensions")
+        cache.d = d
+        if not d or d.h == 0 then return end
+    end
+
+    local x, y = mp.get_mouse_pos()
+    mouse_x, mouse_y = x, y
+
+    local was_hover = is_hover_bar
     local in_bar = is_visible and (x >= bar_layout.x1 and x <= bar_layout.x2 and y >= bar_layout.y1 and y <= bar_layout.y2)
     local in_menu = active_menu and (x >= menu_layout.x1 and x <= menu_layout.x2 and y >= menu_layout.y1 and y <= menu_layout.y2)
     is_hover_bar = (in_bar or in_menu)
@@ -1139,7 +1232,6 @@ local function on_mouse_move()
         set_wheel_bindings(false)
     end
 
-    -- High-Performance Scrubbing
     if is_dragging_seek and bar_layout.sb_x2 > bar_layout.sb_x1 then
         drag_ratio = math.max(0.0, math.min(1.0, (x - bar_layout.sb_x1) / (bar_layout.sb_x2 - bar_layout.sb_x1)))
         local now = mp.get_time()
@@ -1148,25 +1240,27 @@ local function on_mouse_move()
             last_seek_ratio = drag_ratio
             mp.commandv("seek", drag_ratio * 100, "absolute-percent", "keyframes")
         end
+        request_render()
+        return
     end
 
-    -- Volume Slider Dragging
     if is_dragging_vol and bar_layout.vol_slider.x2 > bar_layout.vol_slider.x1 then
         local vs_x1 = bar_layout.vol_slider.x1
         local vs_x2 = bar_layout.vol_slider.x2
         local v_ratio = math.max(0.0, math.min(1.0, (x - vs_x1) / (vs_x2 - vs_x1)))
         mp.commandv("set", "volume", math.floor(v_ratio * 100 + 0.5))
-        if mp.get_property_bool("mute", false) then
+        if cache.is_mute then
             mp.set_property_bool("mute", false)
         end
+        request_render()
+        return
     end
 
-    if is_visible then
+    if is_visible and (is_hover_bar or was_hover) then
         request_render()
     end
 end
 
--- Mouse Leave Window Handler
 local function on_mouse_leave()
     mouse_x, mouse_y = -1, -1
     is_hover_bar = false
@@ -1195,36 +1289,119 @@ end
 -- Observers & Permanent Bindings
 -- =========================================================================
 
--- Bind MBTN_LEFT with complex events and guard MBTN_LEFT_DBL over the OSC
 mp.add_forced_key_binding("MBTN_LEFT", "mbb_mouse_left", handle_mouse_left, { complex = true })
 mp.add_forced_key_binding("MBTN_LEFT_DBL", "mbb_mouse_left_dbl", handle_mouse_left_dbl)
 
-mp.observe_property("time-pos", "number", function()
-    if is_visible and not is_dragging_seek then request_render() end
+mp.observe_property("time-pos", "number", function(_, v)
+    cache.pos = v or 0
+    if not is_visible or is_dragging_seek then return end
+    local sec = math.floor(cache.pos)
+    if sec ~= last_disp_sec then
+        last_disp_sec = sec
+        request_render()
+    end
 end)
-mp.observe_property("pause", "bool", function() if is_visible then request_render() end end)
-mp.observe_property("volume", "number", function() if is_visible then request_render() end end)
-mp.observe_property("mute", "bool", function() if is_visible then request_render() end end)
-mp.observe_property("demuxer-cache-duration", "number", function() if is_visible then request_render() end end)
-mp.observe_property("osd-dimensions", "native", function() if is_visible then request_render() end end)
-mp.observe_property("track-list", "native", function() if is_visible then request_render() end end)
-mp.observe_property("current-tracks/audio", "native", function() if is_visible then request_render() end end)
-mp.observe_property("current-tracks/sub", "native", function() if is_visible then request_render() end end)
-mp.observe_property("playlist-count", "number", function() if is_visible then request_render() end end)
-mp.observe_property("playlist-pos-1", "number", function() if is_visible then request_render() end end)
 
--- Instant Reactive Badges (Zero overhead: fires ONLY on keypress / change)
-mp.observe_property("glsl-shaders", "native", function() if is_visible then request_render() end end)
-mp.observe_property("vf", "native", function() if is_visible then request_render() end end)
-mp.observe_property("user-data/film-grain-tag", "native", function() if is_visible then request_render() end end)
-mp.observe_property("scale", "string", function() if is_visible then request_render() end end)
-mp.observe_property("video-rotate", "number", function() if is_visible then request_render() end end)
-mp.observe_property("hwdec-current", "string", function() if is_visible then request_render() end end)
-mp.observe_property("width", "number", function() if is_visible then request_render() end end)
-mp.observe_property("height", "number", function() if is_visible then request_render() end end)
-mp.observe_property("video-out-params", "native", function() if is_visible then request_render() end end)
+mp.observe_property("duration", "number", function(_, v)
+    cache.dur = v or 0
+    if is_visible then request_render() end
+end)
 
--- Observe external UI overlays (Clip Maker / Image Viewer) to immediately hide bar
+mp.observe_property("media-title", "string", function(_, v)
+    cache.media_title = sanitize_ass(truncate_string(v or mp.get_property("filename/no-ext") or "No Media", 42))
+    if is_visible then request_render() end
+end)
+
+mp.observe_property("chapter-list", "native", function(_, v)
+    cache.chapters = v or {}
+    if is_visible then request_render() end
+end)
+
+mp.observe_property("pause", "bool", function(_, v)
+    cache.is_paused = (v == true)
+    if is_visible then request_render() end
+end)
+
+mp.observe_property("volume", "number", function(_, v)
+    cache.vol = v or 100
+    if is_visible then request_render() end
+end)
+
+mp.observe_property("mute", "bool", function(_, v)
+    cache.is_mute = (v == true)
+    if is_visible then request_render() end
+end)
+
+mp.observe_property("demuxer-cache-duration", "number", function(_, v)
+    cache.cache_secs = v or 0
+    if is_visible then request_render() end
+end)
+
+mp.observe_property("osd-dimensions", "native", function(_, v)
+    cache.d = v
+    if cache.shader_kind then
+        schedule_badge_rebuild()
+    elseif is_visible then
+        request_render()
+    end
+end)
+
+mp.observe_property("current-tracks/audio", "native", schedule_track_labels)
+mp.observe_property("current-tracks/sub", "native", schedule_track_labels)
+mp.observe_property("sid", "string", schedule_track_labels)
+mp.observe_property("track-list", "native", schedule_track_labels)
+
+-- Coalesced Reactive Badges (recomputed at most once per tick, never per frame)
+mp.observe_property("vf", "string", function(_, v)
+    update_vf_cache(v)
+    schedule_badge_rebuild()
+end)
+
+mp.observe_property("glsl-shaders", "native", function(_, v)
+    update_shader_cache(v)
+    schedule_badge_rebuild()
+end)
+
+mp.observe_property("scale", "string", function(_, v)
+    cache.scale_prop = v or "lanczos"
+    schedule_badge_rebuild()
+end)
+
+mp.observe_property("video-rotate", "number", function(_, v)
+    cache.rot_deg = v or 0
+    schedule_badge_rebuild()
+end)
+
+mp.observe_property("hwdec-current", "string", function(_, v)
+    cache.hwdec = v or "no"
+    schedule_badge_rebuild()
+end)
+
+mp.observe_property("user-data/film-grain-tag", "native", function(_, v)
+    cache.syn_tag = v
+    schedule_badge_rebuild()
+end)
+
+mp.observe_property("user-data/downscale-w", "number", function(_, v)
+    cache.ds_w = v or 0
+    schedule_badge_rebuild()
+end)
+
+mp.observe_property("user-data/downscale-h", "number", function(_, v)
+    cache.ds_h = v or 0
+    schedule_badge_rebuild()
+end)
+
+mp.observe_property("user-data/downscale-pct", "number", function(_, v)
+    cache.ds_pct = v or 100
+    schedule_badge_rebuild()
+end)
+
+for _, prop in ipairs({ "current-tracks/video", "video-out-params", "video-params/w", "video-params/h", "video-params/gamma", "video-params/sig-peak", "video-params/colormatrix" }) do
+    mp.observe_property(prop, "native", schedule_badge_rebuild)
+end
+
+-- Observe external UI overlays (Clip Maker / Image Viewer)
 local function on_suppress_change()
     if is_osc_suppressed() then
         hide_bar()
@@ -1233,27 +1410,45 @@ local function on_suppress_change()
     end
 end
 
-mp.observe_property("user-data/clip-maker-active", "bool", on_suppress_change)
-mp.observe_property("user-data/image-viewer-active", "bool", on_suppress_change)
+mp.observe_property("user-data/clip-maker-active", "bool", function(_, v)
+    local b = (v == true)
+    if b == cache.clip_active then return end
+    cache.clip_active = b
+    on_suppress_change()
+end)
 
--- Hide bottom bar immediately when an interactive DVD / Blu-ray menu appears
+mp.observe_property("user-data/image-viewer-active", "bool", function(_, v)
+    local b = (v == true)
+    if b == cache.image_active then return end
+    cache.image_active = b
+    on_suppress_change()
+end)
+
 mp.observe_property("disc-menu-active", "native", function(_, active)
-    if active == true or active == "yes" then
-        hide_bar()
-    end
+    local b = (active == true or active == "yes")
+    if b == cache.disc_active then return end
+    cache.disc_active = b
+    if b then hide_bar() end
 end)
 
 mp.observe_property("user-data/disc-menu-force", "bool", function(_, forced)
-    if forced then
-        hide_bar()
-    end
+    local b = (forced == true)
+    if b == cache.disc_force then return end
+    cache.disc_force = b
+    if b then hide_bar() end
 end)
 
--- Pin bottom bar automatically while Audio Player mode is active
+mp.observe_property("user-data/disc-hud-active", "bool", function(_, v)
+    cache.disc_hud = (v == true)
+end)
+
 mp.observe_property("user-data/audio-player-active", "bool", function(_, active)
-    if active and not is_osc_suppressed() then
+    local b = (active == true)
+    if b == cache.audio_pinned then return end
+    cache.audio_pinned = b
+    if b and not is_osc_suppressed() then
         show_bar()
-    elseif is_visible and not is_hover_bar and not active_menu then
+    elseif not b and is_visible and not is_hover_bar and not active_menu then
         hide_bar()
     end
 end)
@@ -1262,6 +1457,8 @@ mp.register_event("end-file", function()
     is_dragging_seek = false
     is_dragging_vol = false
     active_menu = nil
+    last_seek_ratio = -1
+    last_disp_sec = -1
     if is_visible and not is_osc_suppressed() and (is_hover_bar or mp.get_time() < nav_lock_until) then
         cancel_idle_check()
         idle_check_timer = mp.add_timeout(0.6, function()
@@ -1277,6 +1474,9 @@ end)
 
 mp.register_event("file-loaded", function()
     cancel_idle_check()
+    last_seek_ratio = -1
+    last_disp_sec = -1
+    refresh_all_caches()
     if is_osc_suppressed() then
         hide_bar()
         return
@@ -1286,11 +1486,9 @@ mp.register_event("file-loaded", function()
     end
 end)
 
--- Track mouse motion across the window and window boundary exit
 mp.add_forced_key_binding("MOUSE_MOVE", "mbb_mouse_move", on_mouse_move)
 mp.add_forced_key_binding("MOUSE_LEAVE", "mbb_mouse_leave", on_mouse_leave)
 
--- Direct Script Messages
 mp.register_script_message("toggle-bottom-bar", function()
     if is_visible then
         hide_bar()
@@ -1298,3 +1496,5 @@ mp.register_script_message("toggle-bottom-bar", function()
         show_bar()
     end
 end)
+
+refresh_all_caches()

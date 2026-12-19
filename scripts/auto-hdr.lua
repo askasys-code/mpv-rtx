@@ -24,9 +24,9 @@ local function remove_hdr_filter()
     util.vf_remove(hdr_label, fmt_label)
 end
 
--- Check if pixel format is directly accepted by D3D11VPP True HDR
+-- Check if pixel format is directly accepted by D3D11VPP True HDR (includes zero-copy d3d11)
 local function is_format_supported(pixfmt)
-    return util.is_rtx_pixfmt(pixfmt)
+    return util.is_rtx_pixfmt(pixfmt, true)
 end
 
 -- Inspect video metadata to determine if content is already native HDR
@@ -82,7 +82,7 @@ local function toggle_hdr()
         return
     end
 
-    -- 3. Format adaptation for software-decoded RGB
+    -- 3. Format adaptation for unsupported / software-decoded RGB formats
     local pixfmt = mp.get_property_native("video-params/hw-pixelformat")
                 or mp.get_property_native("video-params/pixelformat")
 

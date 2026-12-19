@@ -5,10 +5,9 @@
 -- Visualizer Engine: mfcc64/mpv-scripts/visualizer.lua style (showfreqs only)
 --   * Single-init lavfi-complex per track -> ZERO audio stutter on a / c / f
 --   * Unified single-graph af pipeline + 85ms skip-debounce on DSP changes
---   * overlay.z = -10 so notification toasts always render brightly on top
---   * Explicit on-screen keybind hints ([A], [C], [Shift+A], [B], [Shift+B])
---   * Self-contained video function & keybinding lock in Audio Mode
---   * Safe video filter isolation (never strips @vsr / @truehdr / @filmgrain)
+--   * Fast header-seeking SYLT parser (skips multi-MB APIC cover art)
+--   * Keeps keepaspect=true + video-aspect-override so video-margin-ratio-*
+--     locks the spectrum visualizer inside its card even without cover art
 -- =========================================================================
 
 local mp = require("mp")
@@ -38,15 +37,15 @@ local cfg = theme.derive({
     poll_interval_lyrics  = 0.05,  -- 20 FPS smooth sweep when synced lyrics play
 })
 
--- Convert ASS &HBBGGRR& hex (from dark-glass.lua) to FFmpeg #RRGGBB hex
+-- Convert ASS &HBBGGRR& hex (from dark-glass.lua) to FFmpeg 0xRRGGBB hex
 local function ass_to_ffmpeg_rgb(bbggrr)
-    if type(bbggrr) ~= "string" or #bbggrr < 6 then return "#76E600" end
-    return "#" .. bbggrr:sub(5, 6) .. bbggrr:sub(3, 4) .. bbggrr:sub(1, 2)
+    if type(bbggrr) ~= "string" or #bbggrr < 6 then return "0x76E600" end
+    return "0x" .. bbggrr:sub(5, 6) .. bbggrr:sub(3, 4) .. bbggrr:sub(1, 2)
 end
 
 local VIS_BAR_COLOR  = ass_to_ffmpeg_rgb(cfg.color_green) -- Matches Dark Glass Green 1:1
-local VIS_CARD_BG    = "#0F0F0F"                          -- Matches #121212 @ &H48& over #080808
-local VIS_OUTER_BG   = "#080808"                          -- Matches #0A0A0A @ &H35& over #000000
+local VIS_CARD_BG    = "0x0F0F0F"                         -- Matches #121212 @ &H48& over #080808
+local VIS_OUTER_BG   = "0x080808"                         -- Matches #0A0A0A @ &H35& over #000000
 
 local overlay = mp.create_osd_overlay("ass-events")
 overlay.z = -10 -- Always render behind custom-notify toasts and popups (z=0)
@@ -63,6 +62,9 @@ local redraw_timer = nil
 local af_apply_timer = nil
 local active_interval = nil
 local last_margins = { l = 0, r = 0, t = 0, b = 0 }
+local last_aspect_override = nil
+local last_audio_player_prop = nil
+local last_sound_mon_prop = nil
 local saved_sub_vis = nil
 local last_loaded_path = nil
 local lavfi_owned = false
@@ -72,6 +74,22 @@ local last_vf_cmd = nil
 local vo_spec = nil       -- Fixed canonical composite geometry (top slice)
 local blur_spec = nil     -- Fixed blur canvas geometry (bottom slice)
 
+local function set_audio_player_prop(active)
+    local b = (active == true)
+    if b ~= last_audio_player_prop then
+        last_audio_player_prop = b
+        mp.set_property_native("user-data/audio-player-active", b)
+    end
+end
+
+local function set_sound_mon_prop(active)
+    local b = (active == true)
+    if b ~= last_sound_mon_prop then
+        last_sound_mon_prop = b
+        mp.set_property_native("user-data/sound-monitor-active", b)
+    end
+end
+
 -- =========================================================================
 -- Self-Contained Video Keybinding & Feature Lock (Audio Mode Only)
 -- =========================================================================
@@ -79,6 +97,7 @@ local blur_spec = nil     -- Fixed blur canvas geometry (bottom slice)
 local VIDEO_BLOCKED_KEYS = {
     "F1", "Alt+F1", "F2", "F3", "F4", "F5", "g",
     "F6", "F7", "F8", "F9", "F10", "F11", "F12", "h",
+    "D", "Alt+d",
     "BS", "m", "TAB", "i", "I", "n",
     "Ctrl+WHEEL_UP", "Ctrl+WHEEL_DOWN", "Ctrl++", "Ctrl+=", "Ctrl+-",
     "MBTN_MID", "Ctrl+BS",
@@ -158,6 +177,15 @@ local function set_keepaspect_safe(val)
     end
 end
 
+local function set_aspect_override_safe(val)
+    if val == nil then val = -1 end
+    if last_aspect_override ~= nil and math.abs(last_aspect_override - val) < 1e-4 then
+        return
+    end
+    last_aspect_override = val
+    mp.set_property_number("video-aspect-override", val)
+end
+
 local function set_panscan_safe(val)
     if math.abs(mp.get_property_number("panscan", 0) - val) > 1e-4 then
         mp.set_property_number("panscan", val)
@@ -223,9 +251,11 @@ local function release_audio_layout()
     clear_audio_vf()
     if audio_layout_owned then
         audio_layout_owned = false
+        set_aspect_override_safe(-1)
         set_keepaspect_safe(true)
         set_panscan_safe(0)
         reset_vo_margins()
+        last_aspect_override = nil
     end
 end
 
@@ -286,6 +316,9 @@ local function sanitize_video_state()
     end
     if mp.get_property_native("user-data/disc-hud-active") then
         mp.commandv("script-message", "set-disc-hud", "no")
+    end
+    if util.vf_has("@downscale") then
+        mp.commandv("script-message", "downscale-disable")
     end
     if util.has_vsr() then
         mp.commandv("script-message", "autovsr-disable")
@@ -492,21 +525,21 @@ end
 
 local function get_quality_params()
     if vis_opts.quality == "verylow" then
-        return 640, 30
+        return 640, 24, "0.25"
     elseif vis_opts.quality == "low" then
-        return 960, 30
+        return 960, 30, "0.5"
     elseif vis_opts.quality == "medium" then
-        return 1280, 60
+        return 1280, 30, "0.5"
     elseif vis_opts.quality == "high" then
-        return 1600, 60
+        return 1600, 60, "0.5"
     elseif vis_opts.quality == "veryhigh" then
-        return 1920, 60
+        return 1920, 60, "0.75"
     end
-    return 1280, 60
+    return 1280, 30, "0.5"
 end
 
 local function get_canonical_vo_spec(has_lyrics)
-    local max_w, fps = get_quality_params()
+    local max_w, fps, overlap = get_quality_params()
     local cw = even_floor(math.min(max_w, 1600))
     local ch = even_floor(cw * 440 / 1600)
     local aw = ch
@@ -519,19 +552,20 @@ local function get_canonical_vo_spec(has_lyrics)
         cw = cw, ch = ch,
         aw = aw, ah = ah,
         vx = vx, vy = vy, vw = vw, vh = vh,
-        fps = fps,
+        fps = fps, overlap = overlap,
     }
 end
 
-local function build_audio_master_graph(vtrack, has_lyrics)
+local function build_audio_master_graph(vtrack, has_lyrics, atrack)
     local has_video_track = (vtrack ~= nil)
-    local max_w, fps = get_quality_params()
+    local max_w, fps, overlap = get_quality_params()
+    local aid = tostring((atrack and atrack.id) or 1)
 
     if not has_video_track then
         local vw = even_floor(math.min(max_w, 1280))
         local vh = even_floor(vw * 240 / 1280)
         local graph =
-            "[aid1] asplit [ao]," ..
+            "[aid" .. aid .. "] asplit [ao]," ..
             "aformat=channel_layouts=mono," ..
             "showfreqs=" ..
             "s=" .. vw .. "x" .. vh .. ":" ..
@@ -541,12 +575,13 @@ local function build_audio_master_graph(vtrack, has_lyrics)
             "fscale=log:" ..
             "win_size=2048:" ..
             "win_func=hanning:" ..
-            "overlap=0.75:" ..
+            "overlap=" .. overlap .. ":" ..
             "averaging=3:" ..
             "colors=" .. VIS_BAR_COLOR .. "," ..
+            "format=rgba," ..
             "split [sbg][sfg];" ..
-            "[sbg] format=rgba,drawbox=x=0:y=0:w=iw:h=ih:color=" .. VIS_CARD_BG .. "@1.0:t=fill [sbg_f];" ..
-            "[sbg_f][sfg] overlay=x=0:y=0:format=rgb,format=rgb0 [vo]"
+            "[sbg] drawbox=x=0:y=0:w=iw:h=ih:color=" .. VIS_CARD_BG .. "@1.0:t=fill [sbg_f];" ..
+            "[sbg_f][sfg] overlay=x=0:y=0:format=rgb,setsar=1,format=rgb0 [vo]"
         return graph, nil, nil
     end
 
@@ -557,11 +592,11 @@ local function build_audio_master_graph(vtrack, has_lyrics)
     local mw, mh = get_display_dims()
     local bw = sp.cw
     local bh = even_floor(math.max(240, bw * mh / math.max(1, mw)))
-    local qw = even_floor(math.max(64, bw / 4))
-    local qh = even_floor(math.max(48, bh / 4))
+    local qw = even_floor(math.max(48, bw / 8))
+    local qh = even_floor(math.max(36, bh / 8))
 
     local graph =
-        "[aid1] asplit [ao]," ..
+        "[aid" .. aid .. "] asplit [ao]," ..
         "aformat=channel_layouts=mono," ..
         "showfreqs=" ..
         "s=" .. sp.vw .. "x" .. sp.vh .. ":" ..
@@ -571,11 +606,12 @@ local function build_audio_master_graph(vtrack, has_lyrics)
         "fscale=log:" ..
         "win_size=2048:" ..
         "win_func=hanning:" ..
-        "overlap=0.75:" ..
+        "overlap=" .. sp.overlap .. ":" ..
         "averaging=3:" ..
         "colors=" .. VIS_BAR_COLOR .. "," ..
+        "format=rgba," ..
         "split [sbg][sfg];" ..
-        "[sbg] format=rgba,drawbox=x=0:y=0:w=iw:h=ih:color=" .. VIS_CARD_BG .. "@1.0:t=fill [sbg_f];" ..
+        "[sbg] drawbox=x=0:y=0:w=iw:h=ih:color=" .. VIS_CARD_BG .. "@1.0:t=fill [sbg_f];" ..
         "[sbg_f][sfg] overlay=x=0:y=0:format=rgb," ..
         "pad=w=" .. sp.cw .. ":h=" .. sp.ch .. ":x=" .. sp.vx .. ":y=" .. sp.vy .. ":color=" .. VIS_OUTER_BG .. " [hud_bg];" ..
         "[vid1] setsar=1,format=rgba,split=2 [art_hud_in][art_blur_in];" ..
@@ -586,7 +622,7 @@ local function build_audio_master_graph(vtrack, has_lyrics)
         "[bg_src] scale=w=" .. bw .. ":h=" .. bh .. ":force_original_aspect_ratio=increase," ..
         "crop=w=" .. bw .. ":h=" .. bh .. "," ..
         "scale=w=" .. qw .. ":h=" .. qh .. ":flags=bilinear," ..
-        "gblur=sigma=18," ..
+        "gblur=sigma=10," ..
         "scale=w=" .. bw .. ":h=" .. bh .. ":flags=bilinear," ..
         "colorchannelmixer=rr=0.72:gg=0.72:bb=0.72 [blur_bg];" ..
         "[fg_src] scale=w=" .. bw .. ":h=" .. bh .. ":force_original_aspect_ratio=decrease:flags=lanczos [blur_fg];" ..
@@ -594,6 +630,41 @@ local function build_audio_master_graph(vtrack, has_lyrics)
         "[top_hud][bot_blur] vstack=inputs=2:shortest=0 [vo]"
 
     return graph, sp, { w = bw, h = bh }
+end
+
+local function init_lavfi_master(is_preload)
+    if lavfi_owned then
+        return
+    end
+    if (mp.get_property("options/lavfi-complex", "") or "") ~= "" then
+        return
+    end
+    if not vis_opts.forcewindow and mp.get_property("force-window") == "no" then
+        return
+    end
+
+    local count = mp.get_property_number("track-list/count", -1)
+    if count <= 0 then return end
+
+    local vtrack, atrack = resolve_tracks()
+    if atrack == nil or vis_opts.mode == "off" then return end
+    if vis_opts.mode == "noalbumart" and vtrack ~= nil then return end
+    if vis_opts.mode == "novideo" and vtrack ~= nil and not vtrack.albumart then return end
+
+    local show_lyr = lyrics_state.has_lyrics and lyrics_visible
+    local lavfi, sp, bspec = build_audio_master_graph(vtrack, show_lyr, atrack)
+    vo_spec = sp
+    blur_spec = bspec
+
+    if lavfi ~= "" then
+        lavfi_owned = true
+        if is_preload then
+            mp.set_property("file-local-options/lavfi-complex", lavfi)
+        else
+            lavfi_global_set = true
+            mp.set_property("lavfi-complex", lavfi)
+        end
+    end
 end
 
 local function update_blur_panscan()
@@ -623,6 +694,10 @@ sync_audio_vf = function()
         return
     end
 
+    if not lavfi_owned and not user_hud_dismissed and vis_opts.enabled then
+        init_lavfi_master(false)
+    end
+
     if not lavfi_owned then
         return
     end
@@ -630,6 +705,7 @@ sync_audio_vf = function()
     audio_layout_owned = true
 
     if has_art and vo_spec and blur_spec then
+        set_aspect_override_safe(-1)
         if user_hud_dismissed or not hud_enabled then
             -- Mode 'a': Blurred Ambient Artwork filling viewport (bottom slice)
             set_audio_vf(string.format("@aud_crop:lavfi=[crop=w=%d:h=%d:x=0:y=%d]", blur_spec.w, blur_spec.h, vo_spec.ch))
@@ -647,51 +723,17 @@ sync_audio_vf = function()
             set_panscan_safe(0)
         end
     else
-        -- Audio track without embedded artwork
+        -- Audio track without embedded artwork:
+        -- Keep keepaspect=true so video-margin-ratio-* stays active in mpv!
         if hud_enabled and not user_hud_dismissed and vis_opts.enabled then
             clear_audio_vf()
-            set_keepaspect_safe(false)
+            set_keepaspect_safe(true)
             set_panscan_safe(0)
         else
+            set_aspect_override_safe(-1)
             set_audio_vf("@aud_crop:lavfi=[drawbox=x=0:y=0:w=iw:h=ih:color=black@1.0:t=fill]")
             set_keepaspect_safe(true)
             set_panscan_safe(0)
-        end
-    end
-end
-
-local function init_lavfi_master(is_preload)
-    if not lavfi_owned and (mp.get_property("options/lavfi-complex", "") or "") ~= "" then
-        return
-    end
-    if not vis_opts.forcewindow and mp.get_property("force-window") == "no" then
-        return
-    end
-
-    local count = mp.get_property_number("track-list/count", -1)
-    if count <= 0 then return end
-
-    local vtrack, atrack = resolve_tracks()
-    if atrack == nil or vis_opts.mode == "off" then return end
-    if vis_opts.mode == "noalbumart" and vtrack ~= nil then return end
-    if vis_opts.mode == "novideo" and vtrack ~= nil and not vtrack.albumart then return end
-
-    if lavfi_owned then
-        return
-    end
-
-    local show_lyr = lyrics_state.has_lyrics and lyrics_visible
-    local lavfi, sp, bspec = build_audio_master_graph(vtrack, show_lyr)
-    vo_spec = sp
-    blur_spec = bspec
-
-    if lavfi ~= "" and lavfi ~= (mp.get_property("lavfi-complex", "") or "") then
-        lavfi_owned = true
-        if is_preload then
-            mp.set_property("file-local-options/lavfi-complex", lavfi)
-        else
-            lavfi_global_set = true
-            mp.set_property("lavfi-complex", lavfi)
         end
     end
 end
@@ -925,7 +967,7 @@ toggle_visualizer = function()
 end
 
 -- =========================================================================
--- Lyrics Parsers (Metadata LRC / eLRC, ID3v2 SYLT, Sidecar .lrc)
+-- Lyrics Parsers (Metadata LRC / eLRC, Header-Seeking ID3v2 SYLT, Sidecar .lrc)
 -- =========================================================================
 
 local function parse_lrc_timestamp(ts)
@@ -1114,6 +1156,7 @@ local function decode_id3_string(raw, enc)
     return raw
 end
 
+-- Fast header-seeking ID3v2 SYLT parser (seeks past APIC cover art instead of reading MBs)
 local function extract_mp3_sylt(path)
     if not path or path == "" or path:find("^%a+://") then return nil end
     if not path:lower():match("%.mp3$") then return nil end
@@ -1131,37 +1174,40 @@ local function extract_mp3_sylt(path)
         f:close()
         return nil
     end
+    local flags = hdr10:byte(6)
     local b1, b2, b3, b4 = hdr10:byte(7, 10)
     local tag_size = (b1 % 128) * 2097152 + (b2 % 128) * 16384 + (b3 % 128) * 128 + (b4 % 128)
-    local read_len = math.min(tag_size, 4194304)
-    local body = f:read(read_len)
-    f:close()
-    if not body or #body < 10 then return nil end
+    local tag_end = 10 + tag_size
 
-    local head = hdr10 .. body
-    local tag_end = math.min(#head, 10 + tag_size)
-
-    local pos = 11
-    if math.floor(head:byte(6) / 64) % 2 == 1 then
-        if pos + 4 > tag_end then return nil end
-        local eb1, eb2, eb3, eb4 = head:byte(pos, pos + 3)
+    if math.floor(flags / 64) % 2 == 1 then
+        local ext4 = f:read(4)
+        if not ext4 or #ext4 < 4 then f:close(); return nil end
+        local eb1, eb2, eb3, eb4 = ext4:byte(1, 4)
         local ext_sz = (ver == 4)
             and ((eb1 % 128) * 2097152 + (eb2 % 128) * 16384 + (eb3 % 128) * 128 + (eb4 % 128))
             or  (eb1 * 16777216 + eb2 * 65536 + eb3 * 256 + eb4)
-        pos = pos + ext_sz + ((ver == 3) and 4 or 0)
+        local skip = (ver == 4) and math.max(0, ext_sz - 4) or ext_sz
+        if skip > 0 then f:seek("cur", skip) end
     end
 
-    while pos + 10 <= tag_end do
-        local fid = head:sub(pos, pos + 3)
+    local result = nil
+    while true do
+        local cur = f:seek()
+        if not cur or cur + 10 > tag_end then break end
+        local fhdr = f:read(10)
+        if not fhdr or #fhdr < 10 then break end
+        local fid = fhdr:sub(1, 4)
         if fid:byte(1) == 0 then break end
-        local s1, s2, s3, s4 = head:byte(pos + 4, pos + 7)
+
+        local s1, s2, s3, s4 = fhdr:byte(5, 8)
         local fsize = (ver == 4)
             and ((s1 % 128) * 2097152 + (s2 % 128) * 16384 + (s3 % 128) * 128 + (s4 % 128))
             or  (s1 * 16777216 + s2 * 65536 + s3 * 256 + s4)
-        if fsize <= 0 or pos + 10 + fsize - 1 > tag_end then break end
+        if fsize <= 0 or cur + 10 + fsize > tag_end then break end
 
-        if fid == "SYLT" and fsize > 8 then
-            local fdata = head:sub(pos + 10, pos + 10 + fsize - 1)
+        if fid == "SYLT" and fsize > 8 and fsize <= 524288 then
+            local fdata = f:read(fsize)
+            if not fdata or #fdata < fsize then break end
             local enc = fdata:byte(1)
             local ts_fmt = fdata:byte(5)
             if ts_fmt == 2 then
@@ -1215,19 +1261,24 @@ local function extract_mp3_sylt(path)
 
                 if #timed >= 2 then
                     table.sort(timed, function(a, b) return a.time < b.time end)
-                    return {
+                    result = {
                         has_lyrics = true,
                         synced     = true,
                         enhanced   = false,
                         source     = "SYLT",
                         lines      = timed,
                     }
+                    break
                 end
             end
+        else
+            -- Skip APIC / other frames without reading megabytes into Lua
+            f:seek("cur", fsize)
         end
-        pos = pos + 10 + fsize
     end
-    return nil
+
+    f:close()
+    return result
 end
 
 local function load_lyrics_for_file()
@@ -1811,6 +1862,7 @@ local function draw_full_audio_player(d, scale, has_art)
     local cutouts = {}
 
     if vis_vo_active and has_art and vo_spec then
+        set_aspect_override_safe(-1)
         set_keepaspect_safe(true)
         set_panscan_safe(0)
 
@@ -1906,16 +1958,23 @@ local function draw_full_audio_player(d, scale, has_art)
         vis_y2 = sc_y2 - sc_bot_pad
 
         if vis_vo_active then
-            set_keepaspect_safe(false)
+            -- CRITICAL: mpv ignores video-margin-ratio-* when keepaspect=no!
+            -- Keep keepaspect=true and match video-aspect-override to the card cutout.
+            local vis_w = math.max(1, vis_x2 - vis_x1)
+            local vis_h = math.max(1, vis_y2 - vis_y1)
+            set_keepaspect_safe(true)
+            set_aspect_override_safe(vis_w / vis_h)
             set_panscan_safe(0)
             set_vo_margins(vis_x1 / d.w, (d.w - vis_x2) / d.w, vis_y1 / d.h, (d.h - vis_y2) / d.h)
             cutouts = { { vis_x1, vis_y1, vis_x2, vis_y2 } }
         elseif has_art then
+            set_aspect_override_safe(-1)
             set_keepaspect_safe(true)
             set_panscan_safe(0)
             set_vo_margins(art_x1 / d.w, (d.w - art_x2) / d.w, art_y1 / d.h, (d.h - art_y2) / d.h)
             cutouts = { { art_x1, art_y1, art_x2, art_y2 } }
         else
+            set_aspect_override_safe(-1)
             set_keepaspect_safe(true)
             set_panscan_safe(0)
             reset_vo_margins()
@@ -2274,7 +2333,7 @@ draw_hud = function()
 
     local is_audio, has_art = is_pure_audio_track()
     audio_player_mode = is_audio
-    mp.set_property_native("user-data/audio-player-active", is_audio)
+    set_audio_player_prop(is_audio)
 
     if is_audio then
         draw_full_audio_player(d, scale, has_art)
@@ -2328,8 +2387,8 @@ local function set_enabled(state, is_preload)
     audio_player_mode = is_audio
 
     local active_audio_player = state and is_audio
-    mp.set_property_native("user-data/sound-monitor-active", state)
-    mp.set_property_native("user-data/audio-player-active", active_audio_player)
+    set_sound_mon_prop(state)
+    set_audio_player_prop(active_audio_player)
     sync_video_keyblock(is_audio)
     sync_vis_cycle_key(active_audio_player)
 
@@ -2352,6 +2411,7 @@ local function set_enabled(state, is_preload)
         active_interval = nil
         sync_native_sub_suppression(false)
         if is_audio then
+            set_aspect_override_safe(-1)
             reset_vo_margins()
             sync_audio_vf()
         else
@@ -2433,6 +2493,7 @@ local function visualizer_hook(is_preload)
         last_vf_cmd = nil
         vo_spec = nil
         blur_spec = nil
+        last_aspect_override = nil
         user_hud_dismissed = false
         reset_track_audio_state()
         if is_pure_audio_track() then
@@ -2454,8 +2515,9 @@ local function visualizer_hook(is_preload)
         if not hud_enabled or not audio_player_mode then
             set_enabled(true, is_preload)
         else
-            sanitize_video_state()
-            init_lavfi_master(is_preload)
+            if not lavfi_owned then
+                init_lavfi_master(is_preload)
+            end
             sync_audio_vf()
             request_redraw()
         end
@@ -2477,6 +2539,7 @@ local function on_file_loaded()
         last_vf_cmd = nil
         vo_spec = nil
         blur_spec = nil
+        last_aspect_override = nil
         user_hud_dismissed = false
         reset_track_audio_state()
     end
@@ -2489,6 +2552,10 @@ local function on_file_loaded()
     end
 
     if hud_enabled and audio_player_mode then
+        if not lavfi_owned then
+            init_lavfi_master(false)
+            sync_audio_vf()
+        end
         sync_native_sub_suppression(lyrics_state.has_lyrics and lyrics_visible)
         reschedule_timer()
         request_redraw()
@@ -2593,4 +2660,3 @@ mp.observe_property("volume", "number", request_redraw)
 mp.observe_property("mute", "bool", request_redraw)
 mp.observe_property("audio-params", "native", request_redraw)
 mp.observe_property("audio-out-params", "native", request_redraw)
-mp.observe_property("audio-bitrate", "number", request_redraw)
