@@ -18,7 +18,7 @@ function M.begin_frame(overlay, cfg)
     overlay.res_x = d.w
     overlay.res_y = d.h
 
-    local base_scale = math.max(1.0, d.h / 1080)
+    local base_scale = math.max(0.62, math.min(d.h / 1080, d.w / 1440))
     return d, base_scale * (cfg.ui_scale or 1.0)
 end
 

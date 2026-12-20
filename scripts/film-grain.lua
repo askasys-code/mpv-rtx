@@ -23,6 +23,8 @@ local synthetic_presets = {
 }
 
 local current_synth_idx = 1
+local grain_scan_gen = 0
+local grain_scan_timer = nil
 local toast = util.toast
 
 local av1_grain_info = {
@@ -355,7 +357,15 @@ mp.register_event("file-loaded", function()
     end
     current_synth_idx = 1
     mp.set_property_native("user-data/film-grain-tag", "OFF")
-    inspect_av1_grain_profile()
+    grain_scan_gen = grain_scan_gen + 1
+    local my_gen = grain_scan_gen
+    if grain_scan_timer then grain_scan_timer:kill(); grain_scan_timer = nil end
+    grain_scan_timer = mp.add_timeout(0.25, function()
+        grain_scan_timer = nil
+        if my_gen == grain_scan_gen then
+            inspect_av1_grain_profile()
+        end
+    end)
 end)
 
 -- Keep preset state in sync when the shader is removed elsewhere (Master Reset, VSR, etc.)

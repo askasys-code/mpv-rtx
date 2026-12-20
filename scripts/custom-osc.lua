@@ -48,6 +48,7 @@ local cache = {
     vf_str         = "",
     shaders        = {},
     flip_on        = false,
+    has_film_grain = false,
     shader_kind    = nil,
     has_ds         = false,
     has_vsr        = false,
@@ -72,6 +73,8 @@ local cache = {
     audio_label    = "No Audio",
     sub_label      = "Sub Off",
     audio_pinned   = false,
+    aud_pl_rect    = nil,
+    was_in_aud_pl  = false,
     clip_active    = false,
     image_active   = false,
     disc_active    = false,
@@ -126,6 +129,10 @@ local function is_disc_menu_interactive()
     return (cache.disc_active or cache.disc_force) and (not cache.disc_hud)
 end
 
+local function in_audio_playlist_rect(x, y)
+    local r = cache.aud_pl_rect
+    return cache.audio_pinned and r ~= nil and x >= r.x1 and x <= r.x2 and y >= r.y1 and y <= r.y2
+end
 local function cancel_idle_check()
     if idle_check_timer then
         idle_check_timer:kill()
@@ -221,12 +228,15 @@ local function update_shader_cache(list)
     cache.shaders = shaders
 
     local flip = false
+    local grain = false
     local kind = nil
     for _, s in ipairs(shaders) do
         if type(s) == "string" and s:match("%S") then
             if s:find("HFlip", 1, true) then
                 flip = true
-            elseif not s:find("FilmGrain", 1, true)
+            elseif s:find("FilmGrain", 1, true) then
+                grain = true
+            elseif not s:find("CRT", 1, true)
                 and not s:find("CRT", 1, true)
                 and not s:find("LCD", 1, true)
                 and not s:find("VHS", 1, true)
@@ -241,6 +251,7 @@ local function update_shader_cache(list)
         end
     end
     cache.flip_on = flip
+    cache.has_film_grain = grain
     cache.shader_kind = kind
 end
 
@@ -383,7 +394,7 @@ rebuild_badges = function()
     if cache.fgs_stripped then
         table.insert(badge_parts, string.format("{\\c&H%s&}[AV1 FGS OFF]", cfg.color_yellow))
     end
-    if type(cache.syn_tag) == "string" and cache.syn_tag ~= "" and cache.syn_tag ~= "OFF" then
+    if cache.has_film_grain and type(cache.syn_tag) == "string" and cache.syn_tag ~= "" and cache.syn_tag ~= "OFF" then
         table.insert(badge_parts, string.format("{\\c&H%s&}[GPU GRAIN %s]", cfg.color_green, sanitize_ass(cache.syn_tag:upper())))
     end
 
@@ -490,7 +501,7 @@ draw_bar = function()
 
     overlay.res_x = d.w
     overlay.res_y = d.h
-    local scale = math.max(1.0, d.h / 1080) * (cfg.ui_scale or 1.0)
+    local scale = math.max(0.62, math.min(d.h / 1080, d.w / 1440)) * (cfg.ui_scale or 1.0)
 
     local pad_x = math.floor(20 * scale)
     local margin_x = math.floor(24 * scale)
@@ -1152,7 +1163,7 @@ local function handle_mouse_left(e)
         if is_visible and (is_hover_bar or is_dragging_seek or is_dragging_vol or active_menu) then
             on_mouse_press()
         else
-            pcall(mp.command, "begin-vo-dragging")
+            local mx, my = mp.get_mouse_pos(); if in_audio_playlist_rect(mx, my) then mp.commandv("script-message", "audio-playlist-click", mx, my) else pcall(mp.command, "begin-vo-dragging") end
         end
     elseif e.event == "up" then
         on_mouse_release()
@@ -1174,6 +1185,7 @@ local function handle_mouse_left_dbl()
 
     if is_visible then
         local mx, my = mp.get_mouse_pos()
+        if in_audio_playlist_rect(mx, my) then return end
         local in_bar = (mx >= bar_layout.x1 and mx <= bar_layout.x2 and my >= (bar_layout.y1 - 6) and my <= bar_layout.y2)
         local in_menu = active_menu and (mx >= menu_layout.x1 and mx <= menu_layout.x2 and my >= menu_layout.y1 and my <= menu_layout.y2)
         if is_hover_bar or in_bar or in_menu or is_dragging_seek or is_dragging_vol then
@@ -1212,6 +1224,13 @@ local function on_mouse_move()
     is_hover_bar = (in_bar or in_menu)
 
     local in_trigger_zone = (y >= (d.h * 0.82))
+    if cache.audio_pinned and cache.aud_pl_rect then
+        local in_pl = in_audio_playlist_rect(x, y)
+        if in_pl or cache.was_in_aud_pl then
+            cache.was_in_aud_pl = in_pl
+            mp.commandv("script-message", "audio-playlist-hover", x, y)
+        end
+    end
 
     if in_trigger_zone or is_dragging_seek or is_dragging_vol or active_menu or is_audio_player_pinned() then
         show_bar()
@@ -1459,7 +1478,7 @@ mp.register_event("end-file", function()
     active_menu = nil
     last_seek_ratio = -1
     last_disp_sec = -1
-    if is_visible and not is_osc_suppressed() and (is_hover_bar or mp.get_time() < nav_lock_until) then
+    if is_visible and not is_osc_suppressed() and (is_hover_bar or cache.audio_pinned or mp.get_time() < nav_lock_until) then
         cancel_idle_check()
         idle_check_timer = mp.add_timeout(0.6, function()
             idle_check_timer = nil
@@ -1498,3 +1517,12 @@ mp.register_script_message("toggle-bottom-bar", function()
 end)
 
 refresh_all_caches()
+
+mp.observe_property("user-data/audio-playlist-rect", "string", function(_, v)
+    if type(v) == "string" then
+        local x1, y1, x2, y2 = v:match("^(-?%d+),(-?%d+),(-?%d+),(-?%d+)$")
+        if x1 then cache.aud_pl_rect = { x1 = tonumber(x1), y1 = tonumber(y1), x2 = tonumber(x2), y2 = tonumber(y2) }; return end
+    end
+    cache.aud_pl_rect = nil
+    cache.was_in_aud_pl = false
+end)

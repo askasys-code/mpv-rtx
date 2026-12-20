@@ -339,6 +339,30 @@ local function parse_keybindings()
                     elseif cmd:find("cycle%s+fullscreen") then
                         add_item("playback", "fs", format_key(key), comment or "Toggle Fullscreen", cfg.color_cyan)
                         matched = true
+                    elseif cmd:find("ab%-toggle") then
+                        add_item("scalers", "ab_cmp", format_key(key), comment or "A/B Scaler & HDR Compare", cfg.color_yellow)
+                        matched = true
+                    elseif cmd:find("toggle%-effects%-hud") then
+                        add_item("telemetry", "fx_hud", format_key(key), comment or "Live Effects HUD", cfg.color_green)
+                        matched = true
+                    elseif cmd:find("toggle%-playlist%-hud") then
+                        add_item("playback", "pl_hud", format_key(key), comment or "Interactive Playlist HUD", cfg.color_cyan)
+                        matched = true
+                    elseif cmd:find("sub%-delay") then
+                        add_item("playback", "sub_dly", "[z/Z] / [Alt+z]", "Sub Delay -0.1 / +0.1 / Reset", cfg.color_white)
+                        matched = true
+                    elseif cmd:find("audio%-delay") then
+                        add_item("audio", "aud_dly", "[Ctrl+,/.] / [Ctrl+/]", "Audio Delay -0.05 / +0.05 / Reset", cfg.color_white)
+                        matched = true
+                    elseif cmd:find("lyrics%-offset") then
+                        add_item("audio", "lyr_off", "[[ / ]] / [Alt+[]", "Lyrics Sync Offset \194\1770.5s / Reset", cfg.color_cyan)
+                        matched = true
+                    elseif cmd:find("toggle%-loop%-track") then
+                        add_item("playback", "loop_trk", format_key(key), comment or "Loop Single Track ON/OFF", cfg.color_green)
+                        matched = true
+                    elseif cmd:find("toggle%-loop%-playlist") then
+                        add_item("playback", "loop_pl", format_key(key), comment or "Loop Folder Playlist ON/OFF", cfg.color_cyan)
+                        matched = true
                     elseif cmd:find("^quit$") then
                         add_item("playback", "quit", format_key(key), comment or "Quit Player", cfg.color_red)
                         matched = true
