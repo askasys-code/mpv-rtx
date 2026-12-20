@@ -1,4 +1,43 @@
-# 🎛️ MPV-RTX (NVIDIA Dark Glass Edition)
+<div align="center">
+
+# 🎛️ MPV-RTX
+### *NVIDIA Dark Glass Edition*
+
+<p align="center">
+  <b>A videophile-grade media playback suite engineered for Direct3D 11, RTX AI acceleration, and pure glassmorphism.</b>
+</p>
+
+<!-- Tier 1: Core Engine & Hardware -->
+<p align="center">
+  <a href="https://mpv.io/"><img src="https://img.shields.io/badge/Player-mpv%20v0.42%2B%20%7C%20gpu--next-00E5FF?style=for-the-badge&logo=mpv&logoColor=white" alt="mpv gpu-next"></a>
+  <img src="https://img.shields.io/badge/Hardware-NVIDIA%20RTX%20AI-76B900?style=for-the-badge&logo=nvidia&logoColor=white" alt="NVIDIA RTX">
+  <img src="https://img.shields.io/badge/Backend-Direct3D%2011%20Flip-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Direct3D 11">
+  <img src="https://img.shields.io/badge/Decoding-Zero--Copy%20D3D11VA-00E676?style=for-the-badge" alt="D3D11VA">
+</p>
+
+<!-- Tier 2: Neural Scalers & Color Science -->
+<p align="center">
+  <img src="https://img.shields.io/badge/RTX%20VSR-Tensor%20Super%20Resolution-00E676?style=flat-square&logo=nvidia&logoColor=white" alt="RTX VSR">
+  <img src="https://img.shields.io/badge/RTX%20HDR-SDR%20to%20HDR10%20PQ-00E676?style=flat-square&logo=nvidia&logoColor=white" alt="RTX True HDR">
+  <img src="https://img.shields.io/badge/AMD-FSR%201.0%20(EASU%2B%20RCAS)-ED1C24?style=flat-square&logo=amd&logoColor=white" alt="AMD FSR">
+  <img src="https://img.shields.io/badge/Qualcomm-Snapdragon%20SGSR-3253DC?style=flat-square&logo=qualcomm&logoColor=white" alt="Snapdragon GSR">
+  <img src="https://img.shields.io/badge/Downscaler-Hardware%20Step--Down-00E5FF?style=flat-square" alt="Step-Down Scaler">
+  <img src="https://img.shields.io/badge/Display-Display--Resample%20(Judder--Free)-00E5FF?style=flat-square" alt="Pacing">
+</p>
+
+<!-- Tier 3: Suite Features & Architecture -->
+<p align="center">
+  <img src="https://img.shields.io/badge/Audio%20Player-Live%20FFT%20%2B%20Lyrics-00E676?style=flat-square&logo=waveform&logoColor=white" alt="Audio Player">
+  <img src="https://img.shields.io/badge/Retro%20Lab-CRT%20%7C%20LCD%20%7C%20VHS%20%7C%20Dither-FFB300?style=flat-square" alt="Retro Lab">
+  <img src="https://img.shields.io/badge/UI-Vector%20ASS%20Dark%20Glass-1C1C1C?style=flat-square" alt="Dark Glass">
+  <img src="https://img.shields.io/badge/Scripts-Pure%20Lua-2C2D72?style=flat-square&logo=lua&logoColor=white" alt="Lua">
+  <a href="#-credits--license"><img src="https://img.shields.io/badge/License-MIT-white?style=flat-square" alt="License"></a>
+  <a href="https://ko-fi.com/askasys"><img src="https://img.shields.io/badge/Ko--fi-Support%20Project-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white" alt="Ko-fi"></a>
+</p>
+
+</div>
+
+---
 
 A videophile-grade **mpv** suite for **Direct3D 11** and **NVIDIA RTX**, built on `vo=gpu-next`: zero-copy hardware decoding, judder-free pacing, a hardware step-down resolution scaler, RTX AI upscaling & True HDR, instant A/B comparison, a 2-column Live Effects studio dashboard, a manual film grain controller, a 3-tier CRT effect, handheld LCD, aged VHS and retro Bayer dither shaders, a pixel art mode, a full-window Audio Player with live FFT spectrum, permanent 50/50 folder Playlist & Lyrics, a cursor-centric Image Viewer with EXIF inspector, an Optical Disc / ISO hub, diagnostic HUDs, lossless PNG screenshots, and a proportional glassmorphism UI — all drawn as vector ASS overlays.
 
