@@ -568,8 +568,8 @@ local function toggle_hud()
     if is_visible then hide_hud() else show_hud() end
 end
 
-mp.observe_property("osd-dimensions", "native", refresh_if_open)
 local refresh_if_open = util.coalesce(function() if is_visible then draw_hud() end end)
+mp.observe_property("osd-dimensions", "native", refresh_if_open)
 mp.observe_property("vf", "native", refresh_if_open)
 mp.observe_property("glsl-shaders", "native", refresh_if_open)
 mp.observe_property("deband", "bool", refresh_if_open)

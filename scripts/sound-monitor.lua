@@ -589,8 +589,8 @@ local function build_audio_master_graph(vtrack, atrack)
     local aid = tostring((atrack and atrack.id) or 1)
 
     if not vtrack then
-        local vw = even_floor(math.min(max_w, 1280))
-        local vh = even_floor(vw * 240 / 1280)
+        local vw = even_floor(math.min(max_w, 1600))
+        local vh = even_floor(vw * 200 / 1600)
         local graph =
             "[aid" .. aid .. "] asplit [ao]," ..
             "aformat=channel_layouts=mono," ..
@@ -695,7 +695,7 @@ sync_audio_vf = function()
         if hud_enabled and not user_hud_dismissed and vis_opts.enabled then
             clear_audio_vf()
             set_keepaspect_safe(true)
-            set_panscan_safe(0)
+            set_panscan_safe(1.0)
         else
             set_aspect_override_safe(-1)
             set_audio_vf("@aud_crop:lavfi=[drawbox=x=0:y=0:w=iw:h=ih:color=black@1.0:t=fill]")
@@ -1626,8 +1626,8 @@ local function draw_full_audio_player(d, scale, has_art)
 
         if vis_vo_active then
             set_keepaspect_safe(true)
-            set_aspect_override_safe(math.max(1, vis_x2 - vis_x1) / math.max(1, vis_y2 - vis_y1))
-            set_panscan_safe(0)
+            set_aspect_override_safe((vis_x2 - vis_x1) / (vis_y2 - vis_y1))
+            set_panscan_safe(1.0)
             set_vo_margins(vis_x1/d.w, (d.w-vis_x2)/d.w, vis_y1/d.h, (d.h-vis_y2)/d.h)
             cutouts = { { vis_x1, vis_y1, vis_x2, vis_y2 } }
         elseif has_art then

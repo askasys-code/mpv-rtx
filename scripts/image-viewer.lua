@@ -1306,6 +1306,43 @@ local function refresh_image_mode(_, vtrack)
     end
 end
 
+local IMAGE_EXT_SET = {
+    png  = true, apng = true, jpg  = true, jpeg = true,
+    webp = true, gif  = true, bmp  = true, tif  = true,
+    tiff = true, avif = true, jxl  = true, heic = true, heif = true,
+}
+
+local ANIM_IMAGE_EXT_SET = {
+    gif  = true,
+    apng = true,
+}
+
+-- Apply lightweight image options BEFORE decoder/VO initialization to avoid
+-- mid-open hwdec/video-sync/interpolation reconfiguration races on cold PNGs.
+mp.add_hook("on_load", 35, function()
+    local path = mp.get_property("stream-open-filename") or ""
+    if path == "" then return end
+    local lower = path:lower()
+    if lower:match("^[%a%d%+%-%.]+://") and not lower:match("^https?://") then return end
+    local clean = lower:gsub("[?#].*$", "")
+    local ext = clean:match("%.([%a%d]+)$")
+    if not ext or not IMAGE_EXT_SET[ext] then return end
+
+    mp.set_property("file-local-options/hwdec", "no")
+    mp.set_property("file-local-options/interpolation", "no")
+    mp.set_property("file-local-options/video-sync", "audio")
+    mp.set_property("file-local-options/keep-open", "always")
+    mp.set_property("file-local-options/image-display-duration", "inf")
+    mp.set_property("file-local-options/audio-file-auto", "no")
+    mp.set_property("file-local-options/pause", "no")
+    mp.set_property("file-local-options/target-colorspace-hint", "no")
+    if ANIM_IMAGE_EXT_SET[ext] then
+        mp.set_property("file-local-options/loop-file", "inf")
+    else
+        mp.set_property("file-local-options/loop-file", "no")
+    end
+end)
+
 mp.register_event("file-loaded", function()
     cancel_idle_check()
     cancel_deactivate_timer()

@@ -33,6 +33,7 @@ local drag_ratio = 0.0
 local last_seek_ratio = -1
 local last_seek_time = 0
 local last_disp_sec = -1
+local last_prog_px = -1
 local nav_lock_until = 0
 local mouse_x, mouse_y = -1, -1
 
@@ -77,6 +78,7 @@ local cache = {
     was_in_aud_pl  = false,
     clip_active    = false,
     image_active   = false,
+    active_disc    = false,
     disc_active    = false,
     disc_force     = false,
     disc_hud       = false,
@@ -91,8 +93,18 @@ local bar_layout = {
     btn_next  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
     btn_rot_l = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
     btn_rot_r = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
-    btn_flip  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
-    btn_audio = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_hub   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_menu  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_pop   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_back  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_left  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_up    = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_down  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_right = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_ok    = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_d_nav   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_flip    = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
+    btn_audio   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
     btn_sub   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
     btn_vol   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 },
     vol_slider = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
@@ -126,7 +138,7 @@ local function is_osc_suppressed()
 end
 
 local function is_disc_menu_interactive()
-    return (cache.disc_active or cache.disc_force) and (not cache.disc_hud)
+    return cache.disc_force and (not cache.disc_hud)
 end
 
 local function in_audio_playlist_rect(x, y)
@@ -190,15 +202,15 @@ local function schedule_autohide()
     end
 end
 
--- Decoupled 60fps Render Dispatcher
-local function request_render()
+-- Decoupled Render Dispatcher (60fps interactive, 30fps smooth passive seekbar)
+local function request_render(delay)
     if not is_visible or is_osc_suppressed() or is_disc_menu_interactive() then
         overlay:remove()
         return
     end
     if render_pending then return end
     render_pending = true
-    mp.add_timeout(0.016, function()
+    mp.add_timeout(delay or 0.016, function()
         render_pending = false
         if is_visible and not is_osc_suppressed() and not is_disc_menu_interactive() then
             draw_bar()
@@ -237,7 +249,6 @@ local function update_shader_cache(list)
             elseif s:find("FilmGrain", 1, true) then
                 grain = true
             elseif not s:find("CRT", 1, true)
-                and not s:find("CRT", 1, true)
                 and not s:find("LCD", 1, true)
                 and not s:find("VHS", 1, true)
                 and not s:find("RetroDither", 1, true) then
@@ -470,8 +481,18 @@ local function refresh_all_caches()
     cache.audio_pinned = mp.get_property_native("user-data/audio-player-active") == true
     cache.clip_active  = mp.get_property_native("user-data/clip-maker-active") == true
     cache.image_active = mp.get_property_native("user-data/image-viewer-active") == true
+    local cur_path_l   = (mp.get_property("path") or ""):lower()
     local disc_raw     = mp.get_property_native("disc-menu-active")
     cache.disc_active  = (disc_raw == true or disc_raw == "yes")
+    cache.active_disc  = (
+        cache.disc_active
+        or cur_path_l:match("^bd://") ~= nil
+        or cur_path_l:match("^bluray://") ~= nil
+        or cur_path_l:match("^dvd://") ~= nil
+        or cur_path_l:match("^dvdnav://") ~= nil
+        or cur_path_l:match("^dvda://") ~= nil
+        or cur_path_l:match("%.iso$") ~= nil
+    )
     cache.disc_force   = mp.get_property_native("user-data/disc-menu-force") == true
     cache.disc_hud     = mp.get_property_native("user-data/disc-hud-active") == true
 
@@ -597,8 +618,9 @@ draw_bar = function()
         ass:draw_stop()
     end
 
-    -- Active Progress Line (NVIDIA Green)
-    local cur_prog_x = sb_x1 + math.floor((sb_x2 - sb_x1) * effective_ratio)
+    -- Active Progress Line (NVIDIA Green, smooth sub-pixel position)
+    local cur_prog_x = sb_x1 + ((sb_x2 - sb_x1) * effective_ratio)
+    last_prog_px = math.floor(cur_prog_x + 0.5)
     if cur_prog_x > sb_x1 then
         ass:new_event()
         ass:append(string.format("{\\an7\\bord0\\shad0\\c&H%s&}", cfg.color_green))
@@ -808,12 +830,71 @@ draw_bar = function()
         return box.x1
     end
 
-    if not is_audio_player_pinned() and (bar_layout.btn_audio.x1 - left_end_x) >= needed_w then
+    local function clear_disc_pills()
+        local z = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_hub   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_menu  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_pop   = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_back  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_left  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_up    = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_down  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_right = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_ok    = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_d_nav   = z
+    end
+
+    local show_disc_strip = (not is_audio_player_pinned()) and (cache.active_disc or cache.disc_active or cache.disc_force)
+    local avail_mid = bar_layout.btn_audio.x1 - left_end_x
+
+    if show_disc_strip then
+        bar_layout.btn_flip  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_rot_r = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        bar_layout.btn_rot_l = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+        clear_disc_pills()
+
+        local dgap    = math.floor(4 * scale)
+        local grp_gap = math.floor(10 * scale)
+        local w_hub   = math.floor(36 * scale)
+        local w_menu  = math.floor(44 * scale)
+        local w_pop   = math.floor(36 * scale)
+        local w_back  = math.floor(42 * scale)
+        local w_arr   = math.floor(24 * scale)
+        local w_ok    = math.floor(32 * scale)
+        local w_nav   = math.floor(38 * scale)
+
+        local full_w = w_hub + w_menu + w_pop + w_back + (w_arr * 4) + w_ok + w_nav + (dgap * 7) + (grp_gap * 2) + math.floor(16 * scale)
+        local mini_w = w_hub + w_menu + w_pop + w_nav + (dgap * 3) + math.floor(16 * scale)
+
         local rx = bar_layout.btn_audio.x1 - math.floor(10 * scale)
-        rx = draw_pill_btn(bar_layout.btn_flip,  rx, flip_w, "FLIP", cache.flip_on,      cfg.color_green)  - pill_gap
-        rx = draw_pill_btn(bar_layout.btn_rot_r, rx, rot_w,  "+90°", cache.rot_deg ~= 0, cfg.color_yellow) - pill_gap
-        draw_pill_btn(     bar_layout.btn_rot_l, rx, rot_w,  "-90°", false,              cfg.color_yellow)
+        local nav_active = cache.disc_force or cache.disc_active
+        local nav_col = cache.disc_force and cfg.color_green or cfg.color_cyan
+
+        if avail_mid >= full_w then
+            rx = draw_pill_btn(bar_layout.btn_d_nav,   rx, w_nav,  "NAV",            nav_active,        nav_col)        - grp_gap
+            rx = draw_pill_btn(bar_layout.btn_d_ok,    rx, w_ok,   "OK",             cache.disc_active, cfg.color_green) - dgap
+            rx = draw_pill_btn(bar_layout.btn_d_right, rx, w_arr,  "\226\150\182",   false,             cfg.color_cyan)  - dgap
+            rx = draw_pill_btn(bar_layout.btn_d_down,  rx, w_arr,  "\226\150\188",   false,             cfg.color_cyan)  - dgap
+            rx = draw_pill_btn(bar_layout.btn_d_up,    rx, w_arr,  "\226\150\178",   false,             cfg.color_cyan)  - dgap
+            rx = draw_pill_btn(bar_layout.btn_d_left,  rx, w_arr,  "\226\151\128",   false,             cfg.color_cyan)  - grp_gap
+            rx = draw_pill_btn(bar_layout.btn_d_back,  rx, w_back, "BACK",           false,             cfg.color_yellow) - dgap
+            rx = draw_pill_btn(bar_layout.btn_d_pop,   rx, w_pop,  "POP",            false,             cfg.color_cyan)  - dgap
+            rx = draw_pill_btn(bar_layout.btn_d_menu,  rx, w_menu, "MENU",           cache.disc_active, cfg.color_cyan)  - dgap
+            draw_pill_btn(     bar_layout.btn_d_hub,   rx, w_hub,  "HUB",            false,             cfg.color_white)
+        elseif avail_mid >= mini_w then
+            rx = draw_pill_btn(bar_layout.btn_d_nav,   rx, w_nav,  "NAV",            nav_active,        nav_col)       - dgap
+            rx = draw_pill_btn(bar_layout.btn_d_pop,   rx, w_pop,  "POP",            false,             cfg.color_cyan)  - dgap
+            rx = draw_pill_btn(bar_layout.btn_d_menu,  rx, w_menu, "MENU",           cache.disc_active, cfg.color_cyan)  - dgap
+            draw_pill_btn(     bar_layout.btn_d_hub,   rx, w_hub,  "HUB",            false,             cfg.color_white)
+        end
+    elseif not is_audio_player_pinned() and avail_mid >= needed_w then
+        clear_disc_pills()
+        local rx = bar_layout.btn_audio.x1 - math.floor(10 * scale)
+        rx = draw_pill_btn(bar_layout.btn_flip,  rx, flip_w, "FLIP",        cache.flip_on,      cfg.color_green)  - pill_gap
+        rx = draw_pill_btn(bar_layout.btn_rot_r, rx, rot_w,  "+90\194\176", cache.rot_deg ~= 0, cfg.color_yellow) - pill_gap
+        draw_pill_btn(     bar_layout.btn_rot_l, rx, rot_w,  "-90\194\176", false,              cfg.color_yellow)
     else
+        clear_disc_pills()
         bar_layout.btn_flip  = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
         bar_layout.btn_rot_r = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
         bar_layout.btn_rot_l = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
@@ -1082,6 +1163,17 @@ local function on_mouse_press()
         return
     end
 
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_left)  then pcall(mp.commandv, "discnav", "left");   show_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_up)    then pcall(mp.commandv, "discnav", "up");     show_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_down)  then pcall(mp.commandv, "discnav", "down");   show_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_right) then pcall(mp.commandv, "discnav", "right");  show_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_ok)    then pcall(mp.commandv, "discnav", "select"); show_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_back)  then mp.commandv("script-message", "disc-prev-menu");  show_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_menu)  then mp.commandv("script-message", "disc-root-menu");  show_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_pop)   then mp.commandv("script-message", "disc-popup-menu"); show_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_hub)   then mp.commandv("script-message", "toggle-disc-hud"); hide_bar(); return end
+    if point_in_box(mouse_x, mouse_y, bar_layout.btn_d_nav)   then mp.commandv("script-message", "disc-force-menu"); hide_bar(); return end
+
     if point_in_box(mouse_x, mouse_y, bar_layout.btn_flip) then
         mp.commandv("script-message", "toggle-hflip")
         show_bar()
@@ -1315,9 +1407,17 @@ mp.observe_property("time-pos", "number", function(_, v)
     cache.pos = v or 0
     if not is_visible or is_dragging_seek then return end
     local sec = math.floor(cache.pos)
-    if sec ~= last_disp_sec then
+    local prog_changed = false
+    if cache.dur > 0 and bar_layout.sb_x2 > bar_layout.sb_x1 then
+        local ratio = math.min(1.0, math.max(0.0, cache.pos / cache.dur))
+        local px = math.floor(bar_layout.sb_x1 + ((bar_layout.sb_x2 - bar_layout.sb_x1) * ratio) + 0.5)
+        if px ~= last_prog_px then
+            prog_changed = true
+        end
+    end
+    if sec ~= last_disp_sec or prog_changed then
         last_disp_sec = sec
-        request_render()
+        request_render(0.033)
     end
 end)
 
@@ -1358,6 +1458,7 @@ end)
 
 mp.observe_property("osd-dimensions", "native", function(_, v)
     cache.d = v
+    last_prog_px = -1
     if cache.shader_kind then
         schedule_badge_rebuild()
     elseif is_visible then
@@ -1447,7 +1548,7 @@ mp.observe_property("disc-menu-active", "native", function(_, active)
     local b = (active == true or active == "yes")
     if b == cache.disc_active then return end
     cache.disc_active = b
-    if b then hide_bar() end
+    if is_visible then request_render() end
 end)
 
 mp.observe_property("user-data/disc-menu-force", "bool", function(_, forced)
@@ -1478,6 +1579,8 @@ mp.register_event("end-file", function()
     active_menu = nil
     last_seek_ratio = -1
     last_disp_sec = -1
+    last_prog_px = -1
+    cache.active_disc = false
     if is_visible and not is_osc_suppressed() and (is_hover_bar or cache.audio_pinned or mp.get_time() < nav_lock_until) then
         cancel_idle_check()
         idle_check_timer = mp.add_timeout(0.6, function()
@@ -1495,6 +1598,7 @@ mp.register_event("file-loaded", function()
     cancel_idle_check()
     last_seek_ratio = -1
     last_disp_sec = -1
+    last_prog_px = -1
     refresh_all_caches()
     if is_osc_suppressed() then
         hide_bar()
