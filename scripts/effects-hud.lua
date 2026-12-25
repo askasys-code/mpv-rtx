@@ -124,7 +124,7 @@ local PRESETS = {
             local list = shader_list_without({ "CRT", "LCD", "VHS", "RetroDither", "FilmGrain" })
             table.insert(list, SHADER_GRAIN)
             mp.set_property_native("glsl-shaders", list)
-            util.set_shader_opts("FilmGrain", { GrainStrength = "0.0100", GrainSize = "1.40", GrainColorRatio = "0.12", Flicker = "0.0000" })
+            util.set_shader_opts("FilmGrain", { GrainStrength = "0.0100", GrainSize = "1.40", GrainColorRatio = "0.12", Flicker = "0.0000", HdrMode = (util.dynamic_range_kind(1.05) ~= "sdr") and "1" or "0" })
             mp.set_property_bool("deband", false)
             mp.set_property_native("user-data/film-grain-tag", "GRAIN: Light")
             toast("PRESET", "Cinema 35mm Applied", "green", 2.0)
@@ -332,17 +332,17 @@ local function draw_hud()
                     for i, c in ipairs(pm.choices) do if math.abs(c - v) < 0.5 then ci = i; break end end
                     ci = math.max(1, math.min(#pm.choices, ci + dir))
                     nv = pm.choices[ci]
-                    util.set_shader_opts(pm.prefix, { [pm.key] = tostring(nv) })
+                    util.set_shader_opts(pm.prefix, { [pm.key] = tostring(nv) }, true)
                 else
                     nv = math.max(pm.min, math.min(pm.max, v + dir * pm.step))
-                    util.set_shader_opts(pm.prefix, { [pm.key] = string.format(pm.fmt, nv) })
+                    util.set_shader_opts(pm.prefix, { [pm.key] = string.format(pm.fmt, nv) }, true)
                 end
                 if pm.stem == "FilmGrain" and has_shader("FilmGrain") then mp.set_property_native("user-data/film-grain-tag", "GRAIN: Custom") end
                 draw_hud()
             end
 
             local function reset_param()
-                util.set_shader_opts(pm.prefix, { [pm.key] = pm.choices and tostring(pm.def) or string.format(pm.fmt, pm.def) })
+                util.set_shader_opts(pm.prefix, { [pm.key] = pm.choices and tostring(pm.def) or string.format(pm.fmt, pm.def) }, true)
                 if pm.stem == "FilmGrain" and has_shader("FilmGrain") then mp.set_property_native("user-data/film-grain-tag", "GRAIN: Custom") end
                 draw_hud()
             end

@@ -151,10 +151,19 @@ local function toggle_vsr(silent_rescale)
     local filter_cmd = string.format("%s:d3d11vpp=scaling-mode=nvidia:scale=%.2f", vsr_label, scale)
     mp.commandv("vf", "append", filter_cmd)
 
-    -- 6. VSR always before True HDR
+    -- 6. VSR always before True HDR (atomic reorder keeps auto-hdr.lua state intact)
     if util.vf_has("@truehdr") then
-        util.vf_remove("@truehdr", "@truehdr_fmt")
-        mp.commandv("vf", "append", "@truehdr:d3d11vpp=nvidia-true-hdr")
+        local cur_vf = mp.get_property_native("vf") or {}
+        local ordered, hdr_tail = {}, {}
+        for _, f in ipairs(cur_vf) do
+            if type(f) == "table" and (f.label == "truehdr_fmt" or f.label == "truehdr") then
+                table.insert(hdr_tail, f)
+            else
+                table.insert(ordered, f)
+            end
+        end
+        for _, f in ipairs(hdr_tail) do table.insert(ordered, f) end
+        mp.set_property_native("vf", ordered)
     end
 
     local out_w = math.floor((raw_w or video_w) * scale)

@@ -25,6 +25,7 @@ local synthetic_presets = {
 local current_synth_idx = 1
 local grain_scan_gen = 0
 local grain_scan_timer = nil
+local g_changed_fg_mode = false
 local toast = util.toast
 
 local av1_grain_info = {
@@ -286,6 +287,20 @@ end
 -- Action 1: GLSL Synthetic Grain Presets (Key 'F5')
 -- =========================================================================
 
+local last_grain_hdr_mode = nil
+
+local function is_hdr_pipeline()
+    return util.dynamic_range_kind(1.05) ~= "sdr"
+end
+
+local function sync_grain_hdr_mode(force)
+    local hdr_on = is_hdr_pipeline()
+    if force or last_grain_hdr_mode ~= hdr_on then
+        last_grain_hdr_mode = hdr_on
+        util.set_shader_opts("FilmGrain", { HdrMode = hdr_on and "1" or "0" }, true)
+    end
+end
+
 local function apply_synthetic_preset(idx)
     current_synth_idx = idx
     local preset = synthetic_presets[current_synth_idx]
@@ -300,14 +315,18 @@ local function apply_synthetic_preset(idx)
         if not is_grain_shader_active() then
             mp.commandv("change-list", "glsl-shaders", "append", grain_shader_path)
         end
+        local hdr_on = is_hdr_pipeline()
+        last_grain_hdr_mode = hdr_on
         util.set_shader_opts("FilmGrain", {
             GrainStrength   = string.format("%.4f", preset.strength),
             GrainSize       = string.format("%.2f", preset.size),
             GrainColorRatio = string.format("%.2f", preset.color),
             Flicker         = string.format("%.4f", preset.flicker),
+            HdrMode         = hdr_on and "1" or "0",
         })
         mp.set_property_native("user-data/film-grain-tag", "GRAIN: " .. preset.short)
-        toast("GLSL GRAIN", preset.name, "green", 2.0)
+        local hdr_note = hdr_on and " (HDR/PQ tuned)" or ""
+        toast("GLSL GRAIN", preset.name .. hdr_note, "green", 2.0)
     end
 end
 
@@ -319,6 +338,37 @@ end
 -- =========================================================================
 -- Action 2: AV1 Native Hardware Grain Toggle (Key 'g')
 -- =========================================================================
+
+local function set_filmgrain_vf(enable)
+    local cur_vf = mp.get_property_native("vf") or {}
+    local middle = {}
+    local tail = {}
+
+    for _, f in ipairs(cur_vf) do
+        if type(f) == "table" then
+            local lbl = f.label or ""
+            if lbl == "filmgrain" then
+                -- Replaced below
+            elseif lbl == "truehdr_fmt" or lbl == "truehdr" then
+                table.insert(tail, f)
+            else
+                table.insert(middle, f)
+            end
+        end
+    end
+
+    local out = {}
+    if enable then
+        table.insert(out, {
+            name = "format",
+            label = "filmgrain",
+            params = { ["film-grain"] = "no" },
+        })
+    end
+    for _, f in ipairs(middle) do table.insert(out, f) end
+    for _, f in ipairs(tail) do table.insert(out, f) end
+    mp.set_property_native("vf", out)
+end
 
 local function toggle_av1_grain()
     local vtrack = mp.get_property_native("current-tracks/video")
@@ -332,15 +382,35 @@ local function toggle_av1_grain()
         return
     end
 
+    local hdr_on = util.has_truehdr() or (mp.get_property_native("user-data/truehdr-desired") == true)
+
     if is_fgs_stripped() then
-        mp.commandv("vf", "remove", grain_filter_label)
-        mp.set_property_native("user-data/film-grain-tag", "FGS: ON")
-        toast("AV1 GRAIN", "ENABLED (Hardware Synthesis)", "green", 2)
+        set_filmgrain_vf(false)
+        if hdr_on then
+            if (mp.get_property("vd-lavc-film-grain") or "auto") ~= "cpu" then
+                mp.set_property("vd-lavc-film-grain", "cpu")
+                g_changed_fg_mode = true
+            end
+            mp.commandv("script-message", "autohdr-reapply")
+            toast("AV1 GRAIN", "ENABLED (Pre-HDR SDR Synthesis | True HDR ON)", "green", 2.4)
+        else
+            toast("AV1 GRAIN", "ENABLED (Hardware Synthesis)", "green", 2)
+        end
     else
-        -- Prepend so grain metadata is stripped BEFORE @downscale / @vsr / @truehdr
-        mp.commandv("vf", "prepend", grain_filter_def)
-        mp.set_property_native("user-data/film-grain-tag", "FGS: OFF")
-        toast("AV1 GRAIN", "DISABLED (Metadata Stripped)", "yellow", 2)
+        -- Under True HDR, switch decoder back to side-data export so format=film-grain=no strips it,
+        -- then re-attach True HDR cleanly after decoder reinitialization.
+        if hdr_on then
+            if (mp.get_property("vd-lavc-film-grain") or "auto") == "cpu" then
+                mp.set_property("vd-lavc-film-grain", "gpu")
+                g_changed_fg_mode = true
+            end
+            set_filmgrain_vf(true)
+            mp.commandv("script-message", "autohdr-reapply")
+            toast("AV1 GRAIN", "DISABLED (Metadata Stripped | True HDR ON)", "yellow", 2.4)
+        else
+            set_filmgrain_vf(true)
+            toast("AV1 GRAIN", "DISABLED (Metadata Stripped)", "yellow", 2)
+        end
     end
 end
 
@@ -349,6 +419,10 @@ end
 -- =========================================================================
 
 mp.register_event("file-loaded", function()
+    if g_changed_fg_mode then
+        g_changed_fg_mode = false
+        mp.set_property("vd-lavc-film-grain", "auto")
+    end
     if is_fgs_stripped() then
         mp.commandv("vf", "remove", grain_filter_label)
     end
@@ -375,6 +449,10 @@ mp.observe_property("glsl-shaders", "native", function()
         mp.set_property_native("user-data/film-grain-tag", "OFF")
     end
 end)
+
+mp.observe_property("vf", "native", function() sync_grain_hdr_mode(false) end)
+mp.observe_property("video-params/gamma", "string", function() sync_grain_hdr_mode(false) end)
+mp.observe_property("video-params/colormatrix", "string", function() sync_grain_hdr_mode(false) end)
 
 mp.register_script_message("toggle-av1-grain", toggle_av1_grain)
 mp.register_script_message("cycle-synthetic-grain", cycle_synthetic_grain)

@@ -38,6 +38,13 @@
 //!MAXIMUM 0.05
 0.0
 
+//!PARAM HdrMode
+//!DESC HDR/PQ BT.2020 tuning (0 = SDR BT.709, 1 = PQ HDR / RTX True HDR)
+//!TYPE float
+//!MINIMUM 0.0
+//!MAXIMUM 1.0
+0.0
+
 //!HOOK MAIN
 //!BIND HOOKED
 //!DESC Film Grain
@@ -76,13 +83,15 @@ float grain_full(vec2 p, vec2 seed) {
 float grain_chroma(vec2 p, vec2 seed) {
     float f1 = vnoise(p * 0.85, seed);
     float f2 = vnoise(ROT1 * p * 0.40 + 7.3, seed + 23.9);
-    return clamp((0.65 * f1 + 0.35 * f2) * NORM * 1.15, -3.0, 3.0);
+    return clamp((0.65 * f1 + 0.35 * f2) * NORM, -3.0, 3.0);
 }
 
 vec4 hook() {
     vec4 color = HOOKED_tex(HOOKED_pos);
 
-    float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float is_hdr = (HdrMode > 0.5) ? 1.0 : 0.0;
+    vec3 luma_w = mix(vec3(0.2126, 0.7152, 0.0722), vec3(0.2627, 0.6780, 0.0593), is_hdr);
+    float luma = dot(color.rgb, luma_w);
 
     // Grain coordinates: pixels normalised to 1080p frame height, in grain-size units
     vec2 px = HOOKED_pos * HOOKED_size * (1080.0 / HOOKED_size.y);
@@ -97,15 +106,22 @@ vec4 hook() {
     float mono = grain_full(p, s0);
     vec3  chroma = vec3(grain_chroma(p, sr), grain_chroma(p, sg), grain_chroma(p, sb));
 
-    float r = clamp(GrainColorRatio, 0.0, 1.0);
+    float base_r = clamp(GrainColorRatio, 0.0, 1.0);
+    // Wide-gamut BT.2020 PQ turns uncorrelated RGB noise into vivid color speckles.
+    float r = mix(base_r, base_r * 0.25, is_hdr);
     vec3 g = mix(vec3(mono), chroma, r) / sqrt((1.0 - r) * (1.0 - r) + r * r);
 
     // Density-dependent response: strongest in mid-tones/shadows, compressed highlights,
-    // true black untouched (OLED safe)
+    // true black untouched (OLED safe); adjusted curve and amplitude for PQ code values
     float black = smoothstep(0.0, 0.05, luma);
-    float mid   = exp(-pow((luma - 0.40) / 0.38, 2.0));
-    float hi    = 1.0 - 0.45 * smoothstep(0.80, 1.0, luma);
-    float amp   = black * (0.45 + 0.55 * mid) * hi;
+    float mid_c = mix(0.40, 0.35, is_hdr);
+    float mid_w = mix(0.38, 0.28, is_hdr);
+    float mid   = exp(-pow((luma - mid_c) / mid_w, 2.0));
+    float hi_sdr = 1.0 - 0.45 * smoothstep(0.80, 1.0, luma);
+    float hi_hdr = 1.0 - 0.65 * smoothstep(0.55, 0.85, luma);
+    float hi    = mix(hi_sdr, hi_hdr, is_hdr);
+    float hdr_amp = mix(1.0, 0.55, is_hdr);
+    float amp   = black * (0.45 + 0.55 * mid) * hi * hdr_amp;
 
     // Resolution compensation: sharper / upscaled frames (e.g. 2160p) make grain look
     // stronger, so intensity is reduced as the frame gets taller than 1080p

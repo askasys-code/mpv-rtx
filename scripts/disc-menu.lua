@@ -388,6 +388,8 @@ mp.add_hook("on_load", 40, function()
             else
                 apply_dvd_local_options()
             end
+        elseif proto ~= "dvda" then
+            restore_disc_hwdec()
         end
         return
     end
@@ -458,6 +460,8 @@ mp.add_hook("on_load", 40, function()
     elseif kind == "dvda" then
         mp.set_property("file-local-options/dvda-device", root)
         mp.set_property("stream-open-filename", "dvda://")
+    else
+        restore_disc_hwdec()
     end
 end)
 
@@ -1248,7 +1252,11 @@ mp.register_event("file-loaded", function()
     if fmt:find("dvd") or (dvd_dev ~= "" and get_active_disc_kind() == "dvd") then
         mp.set_property("file-local-options/demuxer-readahead-secs", "0")
     end
-    if resolve_disc_media_type() == "bd" and (options.auto_menu or disc_menu_active) then
+    local cur_kind = get_active_disc_kind()
+    if cur_kind == nil then
+        restore_disc_hwdec()
+    elseif (resolve_disc_media_type() == "bd" or (cur_kind == "iso" and resolve_disc_media_type() ~= "dvd"))
+        and (options.auto_menu or disc_menu_active) then
         ensure_disc_menu_swdec()
     end
     refresh_disc_menu_state()

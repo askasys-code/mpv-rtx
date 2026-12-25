@@ -279,7 +279,7 @@ end
 
 -- Sets shader params for one shader without wiping the params of the others.
 -- prefix = shader file name without extension (e.g. "CRT", "FilmGrain")
-function M.set_shader_opts(prefix, values)
+function M.set_shader_opts(prefix, values, merge)
     local cur = mp.get_property_native("glsl-shader-opts")
     local out = {}
     if type(cur) == "table" then
@@ -289,7 +289,7 @@ function M.set_shader_opts(prefix, values)
             if type(k) == "number" and type(v) == "string" then
                 key, val = v:match("^([^=]+)=(.*)$")
             end
-            if type(key) == "string" and key:sub(1, #pre) ~= pre then out[key] = tostring(val) end
+            if type(key) == "string" and (merge or key:sub(1, #pre) ~= pre) then out[key] = tostring(val) end
         end
     end
     for k, v in pairs(values) do out[prefix .. "/" .. k] = tostring(v) end

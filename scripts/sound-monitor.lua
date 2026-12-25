@@ -376,11 +376,16 @@ local dsp_presets = {
     { id = "dynaudnorm",       label = "Dynamic Normalizer (Night Mode)", chain = "dynaudnorm=f=120:g=7" },
 }
 
+-- Phase-coherent Linkwitz-Riley 4th-order split-band dynamic bass:
+-- * High band (vocals/mids/highs) stays 100% untouched (zero IMD / zero distortion).
+-- * Low band uses soft-knee peak compression + makeup so quiet bass gets lifted
+--   while loud drops/kicks auto-duck below clipping before reaching headphone drivers.
 local bass_presets = {
-    { id = "off",    label = "Off (Direct)",            chain = "" },
-    { id = "warmth", label = "Clean Warmth (+4 dB)",    chain = "bass=f=80:g=4:w=0.6,volume=-4dB" },
-    { id = "punch",  label = "Deep Punch (+7 dB)",      chain = "bass=f=65:g=7:w=0.7,volume=-7dB" },
-    { id = "sub",    label = "Sub-Bass Club (+10 dB)",  chain = "bass=f=50:g=10:w=0.8,volume=-10dB" },
+    { id = "off",    label = "Off (Direct)",           chain = "" },
+    { id = "warmth", label = "Clean Warmth (Smart)",   chain = "highpass=f=24:p=2,acrossover=split=120:order=4th[L][H];[L]acompressor=threshold=0.35:ratio=2.5:attack=12:release=120:knee=6:makeup=1.55:detection=peak[LC];[LC][H]amix=inputs=2:normalize=0:dropout_transition=0,alimiter=limit=0.95:attack=5:release=60:level=disabled:latency=1" },
+    { id = "punch",  label = "Deep Punch (Smart)",     chain = "highpass=f=24:p=2,acrossover=split=125:order=4th[L][H];[L]acompressor=threshold=0.32:ratio=3.2:attack=10:release=115:knee=6:makeup=1.85:detection=peak[LC];[LC][H]amix=inputs=2:normalize=0:dropout_transition=0,alimiter=limit=0.95:attack=5:release=60:level=disabled:latency=1" },
+    { id = "sub",    label = "Rich Sub-Bass (Smart)",  chain = "highpass=f=24:p=2,acrossover=split=130:order=4th[L][H];[L]acompressor=threshold=0.28:ratio=4.0:attack=9:release=120:knee=6:makeup=2.15:detection=peak[LC];[LC][H]amix=inputs=2:normalize=0:dropout_transition=0,alimiter=limit=0.95:attack=5:release=65:level=disabled:latency=1" },
+    { id = "max",    label = "Max Clean Bass (Smart)", chain = "highpass=f=24:p=2,acrossover=split=140:order=4th[L][H];[L]acompressor=threshold=0.25:ratio=5.5:attack=8:release=125:knee=6:makeup=2.55:detection=peak[LC];[LC][H]amix=inputs=2:normalize=0:dropout_transition=0,alimiter=limit=0.95:attack=5:release=65:level=disabled:latency=1" },
 }
 
 local solo_modes = {
@@ -817,23 +822,40 @@ local function cancel_af_timer()
     if af_apply_timer then af_apply_timer:kill(); af_apply_timer = nil end
 end
 
+local last_af_sig = nil
+
 local function apply_audio_filters_now()
     cancel_af_timer()
-    local parts = {}
+    local linear_parts = {}
+    local filters = {}
+    local sig_parts = {}
     local layout = get_native_layout()
+
     if dsp_presets[current_dsp_idx] and dsp_presets[current_dsp_idx].chain ~= "" then
-        table.insert(parts, dsp_presets[current_dsp_idx].chain)
+        table.insert(linear_parts, dsp_presets[current_dsp_idx].chain)
     end
     if current_solo_idx > 1 then
         local sc = get_adaptive_solo_chain(solo_modes[current_solo_idx].id, layout)
-        if sc ~= "" then table.insert(parts, sc) end
+        if sc ~= "" then table.insert(linear_parts, sc) end
     end
+    if #linear_parts > 0 then
+        local g_lin = table.concat(linear_parts, ",")
+        table.insert(filters, { name = "lavfi", params = { graph = g_lin } })
+        table.insert(sig_parts, g_lin)
+    end
+
     if current_bass_idx > 1 and bass_presets[current_bass_idx].chain ~= "" then
-        table.insert(parts, bass_presets[current_bass_idx].chain)
+        local g_bass = bass_presets[current_bass_idx].chain
+        table.insert(filters, { name = "lavfi", params = { graph = g_bass } })
+        table.insert(sig_parts, g_bass)
     end
-    local af_cmd = (#parts > 0) and ("lavfi=[" .. table.concat(parts, ",") .. "]") or ""
-    if (mp.get_property("af") or "") ~= af_cmd then
-        is_internal_af = true; mp.set_property("af", af_cmd); is_internal_af = false
+
+    local sig = table.concat(sig_parts, "||")
+    if sig ~= last_af_sig then
+        last_af_sig = sig
+        is_internal_af = true
+        mp.set_property_native("af", filters)
+        is_internal_af = false
     end
     if request_redraw then request_redraw() end
 end
@@ -2047,8 +2069,8 @@ local function reset_track_audio_state()
     lyrics_visible, lyrics_offset = true, 0.0
     pl_hover = 0
     sync_native_sub_suppression(false)
-    if (mp.get_property("af") or "") ~= "" then
-        is_internal_af = true; mp.set_property("af", ""); is_internal_af = false
+    if (mp.get_property("af") or "") ~= "" or last_af_sig ~= nil then
+        last_af_sig = nil; is_internal_af = true; mp.set_property("af", ""); is_internal_af = false
     end
 end
 
@@ -2155,7 +2177,7 @@ mp.observe_property("video-hflip", "bool", function(_, val) if not is_internal_v
 mp.observe_property("deband", "bool", function(_, val) if not is_internal_video_reset and is_pure_audio_track() and val then sanitize_video_state() end end)
 mp.observe_property("af", "string", function(_, val)
     if is_internal_af then return end
-    if not val or val == "" then current_dsp_idx, current_solo_idx, current_bass_idx = 1, 1, 1 end
+    if not val or val == "" then current_dsp_idx, current_solo_idx, current_bass_idx = 1, 1, 1; last_af_sig = nil end
     request_redraw()
 end)
 mp.observe_property("pause", "bool", function() reschedule_timer(); request_redraw() end)
