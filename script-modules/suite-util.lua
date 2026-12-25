@@ -62,6 +62,7 @@ local RTX_FORMATS = {
     ["p010"]        = true,
     ["p010le"]      = true,
     ["yuv420p10le"] = true,
+    ["yuv420p10"]   = true,
 }
 
 -- extra_d3d11 = true additionally accepts hardware "d3d11" frames (used by VSR)

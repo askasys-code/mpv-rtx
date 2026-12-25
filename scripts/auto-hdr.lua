@@ -1,7 +1,8 @@
 -- =========================================================================
 -- NVIDIA RTX Video True HDR Controller for MPV
 -- Prevents double tone-mapping on native HDR and handles SDR-to-HDR cleanly
--- Preserves AV1 FGS pre-HDR and survives manual 'g' (FGS) toggles cleanly
+-- Uses a clean vid reopen when changing vd-lavc-film-grain so d3d11va (HW)
+-- initializes from a clean keyframe without falling back to SW (libdav1d).
 -- =========================================================================
 
 -- Shared modules: <config>/script-modules/ (resolved from this script's folder, works in portable_config)
@@ -15,9 +16,11 @@ local force_sw_av1_for_hdr = false -- Set true only if NVDEC FGS looks too stron
 
 local hdr_enabled = false
 local is_internal_vf = false
-local reapplying_hdr = false
+local is_swapping_vid = false
+local pending_saved_vid = nil
+local swap_timer = nil
+local finish_timer = nil
 local reapply_timer = nil
-local reattach_timer = nil
 local saved_film_grain_mode = nil
 local switched_fgs_to_cpu = false
 local saved_hwdec_mode = nil
@@ -30,14 +33,21 @@ local function set_hdr_desired(state)
     mp.set_property_native("user-data/truehdr-desired", hdr_enabled)
 end
 
-local function cancel_timers()
+local function cancel_reapply_timer()
     if reapply_timer then
         reapply_timer:kill()
         reapply_timer = nil
     end
-    if reattach_timer then
-        reattach_timer:kill()
-        reattach_timer = nil
+end
+
+local function cancel_swap_timers()
+    if swap_timer then
+        swap_timer:kill()
+        swap_timer = nil
+    end
+    if finish_timer then
+        finish_timer:kill()
+        finish_timer = nil
     end
 end
 
@@ -115,57 +125,101 @@ local function commit_truehdr_chain(include_hdr)
     is_internal_vf = false
 end
 
--- Restore decoder properties modified for True HDR + AV1 FGS compatibility
-local function restore_fgs_decoder_opts()
-    if switched_fgs_to_cpu then
-        mp.set_property("vd-lavc-film-grain", saved_film_grain_mode or "auto")
-        saved_film_grain_mode = nil
-        switched_fgs_to_cpu = false
+-- Cleanly detach the video decoder (vid=no), apply decoder/filter settings,
+-- seek the demuxer to a clean keyframe, then reopen vid. This mirrors cold
+-- CLI startup so d3d11va (HW) never falls back to software (libdav1d).
+local function reopen_video_with_config(target_fg, target_hw, want_hdr)
+    cancel_reapply_timer()
+    cancel_swap_timers()
+
+    if not pending_saved_vid then
+        local cur_vid = mp.get_property("vid")
+        if cur_vid and cur_vid ~= "no" then
+            pending_saved_vid = cur_vid
+        else
+            pending_saved_vid = "1"
+        end
     end
-    if switched_hwdec_sw then
-        mp.set_property("hwdec", saved_hwdec_mode or "d3d11va")
-        saved_hwdec_mode = nil
-        switched_hwdec_sw = false
-    end
+
+    local pos = mp.get_property_number("time-pos", nil)
+    local can_seek = mp.get_property_bool("seekable", false) and pos ~= nil and pos >= 0
+
+    is_swapping_vid = true
+    mp.set_property("vid", "no")
+
+    swap_timer = mp.add_timeout(0.06, function()
+        swap_timer = nil
+        if target_fg then
+            mp.set_property("vd-lavc-film-grain", target_fg)
+        end
+        if target_hw then
+            mp.set_property("hwdec", target_hw)
+        end
+        commit_truehdr_chain(want_hdr)
+        sync_grain_hdr_flag(want_hdr)
+
+        if can_seek then
+            mp.commandv("seek", pos, "absolute", "exact")
+        end
+
+        local restore_vid = pending_saved_vid or "1"
+        pending_saved_vid = nil
+        mp.set_property("vid", restore_vid)
+
+        finish_timer = mp.add_timeout(0.08, function()
+            finish_timer = nil
+            is_swapping_vid = false
+        end)
+    end)
+end
+
+-- Restore decoder properties when leaving True HDR
+local function reset_fgs_flags()
+    local fg_to_restore = switched_fgs_to_cpu and (saved_film_grain_mode or "auto") or nil
+    local hw_to_restore = switched_hwdec_sw and (saved_hwdec_mode or "d3d11va") or nil
+    saved_film_grain_mode = nil
+    switched_fgs_to_cpu = false
+    saved_hwdec_mode = nil
+    switched_hwdec_sw = false
+    return fg_to_restore, hw_to_restore
 end
 
 -- Safely remove existing True HDR filter instance and restore state
-local function remove_hdr_filter()
-    cancel_timers()
-    reapplying_hdr = false
+local function remove_hdr_filter(do_reopen)
+    cancel_reapply_timer()
     set_hdr_desired(false)
+    local fg_restore, hw_restore = reset_fgs_flags()
+
+    if do_reopen and (fg_restore or hw_restore) then
+        reopen_video_with_config(fg_restore, hw_restore, false)
+        return
+    end
+
+    cancel_swap_timers()
+    is_swapping_vid = false
+    if pending_saved_vid then
+        local restore_vid = pending_saved_vid
+        pending_saved_vid = nil
+        mp.set_property("vid", restore_vid)
+    end
+    if fg_restore then mp.set_property("vd-lavc-film-grain", fg_restore) end
+    if hw_restore then mp.set_property("hwdec", hw_restore) end
+
     is_internal_vf = true
     util.vf_remove(hdr_label, fmt_label)
     is_internal_vf = false
     sync_grain_hdr_flag(false)
-    restore_fgs_decoder_opts()
 end
 
--- Cleanly tear down and re-create @truehdr at the end of vf (survives UPDATE_VD)
-local function schedule_truehdr_reapply(delay_sec, force_recreate)
-    if not hdr_enabled then return end
-    cancel_timers()
-    reapplying_hdr = true
-    reapply_timer = mp.add_timeout(delay_sec or 0.15, function()
+-- Simple vf tail reorder (used when another script alters vf without changing decoder options)
+local function schedule_truehdr_reorder(delay_sec)
+    if not hdr_enabled or is_swapping_vid then return end
+    cancel_reapply_timer()
+    reapply_timer = mp.add_timeout(delay_sec or 0.06, function()
         reapply_timer = nil
-        if not hdr_enabled then
-            reapplying_hdr = false
-            return
-        end
-        if force_recreate then
-            commit_truehdr_chain(false)
-            reattach_timer = mp.add_timeout(0.03, function()
-                reattach_timer = nil
-                if hdr_enabled then
-                    commit_truehdr_chain(true)
-                    sync_grain_hdr_flag(true)
-                end
-                reapplying_hdr = false
-            end)
-        else
+        if hdr_enabled and not is_swapping_vid then
             commit_truehdr_chain(true)
             sync_grain_hdr_flag(true)
-            reapplying_hdr = false
         end
     end)
 end
@@ -199,20 +253,20 @@ end
 local function toggle_hdr()
     -- Guard: Prevent running on pure audio tracks or album art
     local vtrack = mp.get_property_native("current-tracks/video")
-    if not vtrack or vtrack.albumart then
+    if (not vtrack and not pending_saved_vid) or (vtrack and vtrack.albumart) then
         toast("NVIDIA TRUE HDR", "Not applicable for audio tracks", "yellow", 2)
         return
     end
 
     local video_w = mp.get_property_native("width")
-    if not video_w or video_w <= 0 then
+    if (not video_w or video_w <= 0) and not pending_saved_vid then
         toast("NVIDIA TRUE HDR", "No media stream loaded", "red", 2)
         return
     end
 
     -- 1. If True HDR is currently active or desired, turn it OFF
     if hdr_enabled or is_hdr_active() then
-        remove_hdr_filter()
+        remove_hdr_filter(true)
         toast("NVIDIA TRUE HDR", "OFF (Native SDR)", "yellow", 2)
         return
     end
@@ -226,24 +280,23 @@ local function toggle_hdr()
     set_hdr_desired(true)
 
     -- 3. Keep native AV1 FGS ON by applying it in SDR BT.709 BEFORE True HDR
-    --    so libplacebo does not apply BT.709 YCbCr grain on top of BT.2020 PQ RGB.
     local fgs_note = ""
-    local decoder_changed = false
+    local target_fg = nil
+    local target_hw = nil
+    local cur_hw_opt = mp.get_property("hwdec") or "d3d11va"
+
     if has_active_av1_fgs() then
         local cur_fg = mp.get_property("vd-lavc-film-grain") or "auto"
         if cur_fg ~= "cpu" then
             saved_film_grain_mode = cur_fg
             switched_fgs_to_cpu = true
-            mp.set_property("vd-lavc-film-grain", "cpu")
-            decoder_changed = true
+            target_fg = "cpu"
         end
         if force_sw_av1_for_hdr then
-            local cur_hw = mp.get_property("hwdec") or "d3d11va"
-            if cur_hw ~= "no" then
-                saved_hwdec_mode = cur_hw
+            if cur_hw_opt ~= "no" then
+                saved_hwdec_mode = cur_hw_opt
                 switched_hwdec_sw = true
-                mp.set_property("hwdec", "no")
-                decoder_changed = true
+                target_hw = "no"
             end
             fgs_note = " | AV1 FGS: SW pre-HDR"
         else
@@ -251,22 +304,22 @@ local function toggle_hdr()
         end
     end
 
-    -- 4. Attach @truehdr strictly last (deferred briefly if decoder is reinitializing)
-    sync_grain_hdr_flag(true)
-    if decoder_changed then
-        schedule_truehdr_reapply(0.15, true)
+    -- 4. Clean vid reopen if decoder options changed, otherwise instant vf append
+    if target_fg or target_hw then
+        reopen_video_with_config(target_fg, target_hw, true)
     else
         commit_truehdr_chain(true)
+        sync_grain_hdr_flag(true)
     end
 
-    local target_type = vtrack.image and "Image" or "Video"
+    local target_type = (vtrack and vtrack.image) and "Image" or "Video"
     toast("NVIDIA TRUE HDR", string.format("Active (%s SDR -> HDR%s)", target_type, fgs_note), "green", 2.6)
 end
 
 -- Keep @truehdr last if another script alters vf; respect external removal (Master Reset)
--- while ignoring temporary bypass swaps performed by ab-compare.lua ('u').
+-- while ignoring temporary bypass swaps performed by ab-compare.lua ('u') and vid swaps.
 mp.observe_property("vf", "native", function(_, vf_list)
-    if is_internal_vf or reapplying_hdr or not hdr_enabled then return end
+    if is_internal_vf or is_swapping_vid or not hdr_enabled then return end
     if mp.get_property_native("user-data/ab-bypass-active") == true then return end
     local found = false
     if type(vf_list) == "table" then
@@ -278,34 +331,37 @@ mp.observe_property("vf", "native", function(_, vf_list)
         end
     end
     if not found then
-        -- Removed externally (e.g. Master Reset BS)
-        cancel_timers()
+        cancel_reapply_timer()
         set_hdr_desired(false)
         sync_grain_hdr_flag(false)
-        restore_fgs_decoder_opts()
+        local fg_restore, hw_restore = reset_fgs_flags()
+        if fg_restore then mp.set_property("vd-lavc-film-grain", fg_restore) end
+        if hw_restore then mp.set_property("hwdec", hw_restore) end
     elseif not is_hdr_last(vf_list) then
-        schedule_truehdr_reapply(0.06, false)
+        schedule_truehdr_reorder(0.06)
     end
 end)
 
 mp.observe_property("user-data/ab-bypass-active", "bool", function(_, bypassing)
-    if bypassing or not hdr_enabled or reapplying_hdr then return end
+    if bypassing or not hdr_enabled or is_swapping_vid then return end
     local vf_list = mp.get_property_native("vf") or {}
     if not is_hdr_active() then
-        cancel_timers()
+        cancel_reapply_timer()
         set_hdr_desired(false)
         sync_grain_hdr_flag(false)
-        restore_fgs_decoder_opts()
+        reset_fgs_flags()
     elseif not is_hdr_last(vf_list) then
         sync_grain_hdr_flag(true)
-        schedule_truehdr_reapply(0.06, false)
+        schedule_truehdr_reorder(0.06)
     else
         sync_grain_hdr_flag(true)
     end
 end)
 
 -- Automatically clean filter when loading a new file
-mp.register_event("file-loaded", remove_hdr_filter)
+mp.register_event("file-loaded", function()
+    remove_hdr_filter(false)
+end)
 
 -- Script Message API Handlers
 mp.register_script_message("autohdr-toggle", toggle_hdr)
@@ -314,9 +370,16 @@ mp.register_script_message("autohdr-enable", function()
         toggle_hdr()
     end
 end)
-mp.register_script_message("autohdr-reapply", function()
-    if hdr_enabled then
-        schedule_truehdr_reapply(0.18, true)
+mp.register_script_message("autohdr-swap-fgs", function(fg_mode)
+    if hdr_enabled and (fg_mode == "cpu" or fg_mode == "gpu" or fg_mode == "auto") then
+        reopen_video_with_config(fg_mode, nil, true)
     end
 end)
-mp.register_script_message("autohdr-disable", remove_hdr_filter)
+mp.register_script_message("autohdr-reapply", function()
+    if hdr_enabled then
+        schedule_truehdr_reorder(0.06)
+    end
+end)
+mp.register_script_message("autohdr-disable", function()
+    remove_hdr_filter(true)
+end)

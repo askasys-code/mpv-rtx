@@ -387,25 +387,19 @@ local function toggle_av1_grain()
     if is_fgs_stripped() then
         set_filmgrain_vf(false)
         if hdr_on then
-            if (mp.get_property("vd-lavc-film-grain") or "auto") ~= "cpu" then
-                mp.set_property("vd-lavc-film-grain", "cpu")
-                g_changed_fg_mode = true
-            end
-            mp.commandv("script-message", "autohdr-reapply")
+            g_changed_fg_mode = true
+            mp.commandv("script-message", "autohdr-swap-fgs", "cpu")
             toast("AV1 GRAIN", "ENABLED (Pre-HDR SDR Synthesis | True HDR ON)", "green", 2.4)
         else
             toast("AV1 GRAIN", "ENABLED (Hardware Synthesis)", "green", 2)
         end
     else
-        -- Under True HDR, switch decoder back to side-data export so format=film-grain=no strips it,
-        -- then re-attach True HDR cleanly after decoder reinitialization.
+        -- Under True HDR, switch decoder back to side-data export via clean vid reopen
+        -- so format=film-grain=no strips it while keeping d3d11va (HW) and True HDR active.
         if hdr_on then
-            if (mp.get_property("vd-lavc-film-grain") or "auto") == "cpu" then
-                mp.set_property("vd-lavc-film-grain", "gpu")
-                g_changed_fg_mode = true
-            end
+            g_changed_fg_mode = true
             set_filmgrain_vf(true)
-            mp.commandv("script-message", "autohdr-reapply")
+            mp.commandv("script-message", "autohdr-swap-fgs", "gpu")
             toast("AV1 GRAIN", "DISABLED (Metadata Stripped | True HDR ON)", "yellow", 2.4)
         else
             set_filmgrain_vf(true)
