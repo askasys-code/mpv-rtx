@@ -134,7 +134,7 @@ local function is_audio_player_pinned()
 end
 
 local function is_osc_suppressed()
-    return cache.clip_active or cache.image_active
+    return cache.clip_active or cache.image_active or cache.audio_pinned
 end
 
 local function is_disc_menu_interactive()
@@ -337,6 +337,13 @@ local UPSCALER_BADGES = {
 
 -- Rebuild telemetry badge string only when an underlying property changes
 rebuild_badges = function()
+    if cache.audio_pinned then
+        local sr = mp.get_property_number("audio-params/samplerate", 0)
+        local sr_tag = (sr > 0) and string.format("%.1f kHz", sr / 1000) or "AUDIO"
+        cache.badge_str = string.format("{\\c&H%s&}[%s]", cfg.color_cyan, sr_tag)
+        return
+    end
+
     local badge_parts = {}
 
     local vtrack = mp.get_property_native("current-tracks/video")
@@ -523,13 +530,18 @@ draw_bar = function()
     overlay.res_x = d.w
     overlay.res_y = d.h
     local scale = math.max(0.62, math.min(d.h / 1080, d.w / 1440)) * (cfg.ui_scale or 1.0)
+    local is_narrow = (d.w < 760) or (d.w < d.h)
+    if is_narrow then
+        scale = math.min(scale, math.max(0.74, d.w / 490))
+    end
 
-    local pad_x = math.floor(20 * scale)
-    local margin_x = math.floor(24 * scale)
-    local margin_bottom = math.floor(18 * scale)
+    local pad_x = math.floor((is_narrow and 14 or 20) * scale)
+    local margin_x = math.floor((is_narrow and 12 or 24) * scale)
+    local margin_bottom = math.floor((is_narrow and 12 or 18) * scale)
 
     local bar_w = d.w - (margin_x * 2)
-    local bar_h = math.floor(74 * scale)
+    local bar_h = math.floor((is_narrow and 68 or 74) * scale)
+    local is_narrow_bar = (bar_w < math.floor(660 * scale))
 
     local x1 = margin_x
     local x2 = x1 + bar_w
@@ -575,9 +587,10 @@ draw_bar = function()
     ass:line_to(d_cx - d_rad, d_cy)
     ass:draw_stop()
 
+    local disp_title = is_narrow_bar and truncate_string(cache.media_title, 22) or cache.media_title
     ass:new_event()
     ass:append(string.format("{\\an7\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
-        d_cx + d_rad + math.floor(6 * scale), info_y, cfg.font_face, title_fs, cfg.color_white, cache.media_title))
+        d_cx + d_rad + math.floor(6 * scale), info_y, cfg.font_face, title_fs, cfg.color_white, disp_title))
 
     ass:new_event()
     ass:append(string.format("{\\an9\\pos(%d,%d)\\fn%s\\b1\\fs%d\\bord1\\3c&H000000&\\shad1}%s",
@@ -702,7 +715,7 @@ draw_bar = function()
     -- 4d. Real-time Timestamps
     local display_time = is_dragging_seek and (effective_ratio * dur) or pos
     local time_str = string.format("%s / %s", format_time(display_time), format_time(dur))
-    if dur > 0 then
+    if dur > 0 and not is_narrow_bar then
         time_str = time_str .. string.format("  {\\c&H%s&}[-%s]{\\c&H%s&}", cfg.color_gray, format_time(dur - display_time), cfg.color_cyan)
     end
 
@@ -717,9 +730,11 @@ draw_bar = function()
     local vol = cache.vol
     local is_mute = cache.is_mute
     local vol_col = is_mute and cfg.color_red or cfg.color_yellow
-    local vol_str = is_mute and "[MUTED]" or string.format("VOL %d%%", math.floor(vol + 0.5))
+    local vol_str = is_narrow_bar
+        and (is_mute and "MUTE" or string.format("%d%%", math.floor(vol + 0.5)))
+        or  (is_mute and "[MUTED]" or string.format("VOL %d%%", math.floor(vol + 0.5)))
 
-    local vs_w = math.floor(62 * scale)
+    local vs_w = math.floor((is_narrow_bar and 44 or 62) * scale)
     local vs_h = math.max(3, math.floor(4.5 * scale))
     local vs_x2 = sb_x2
     local vs_x1 = vs_x2 - vs_w
@@ -731,7 +746,7 @@ draw_bar = function()
     bar_layout.vol_slider.y1 = vs_y1 - math.floor(8 * scale)
     bar_layout.vol_slider.y2 = vs_y2 + math.floor(8 * scale)
 
-    local vt_w = math.floor(64 * scale)
+    local vt_w = math.floor((is_narrow_bar and 38 or 64) * scale)
     local vt_x2 = vs_x1 - math.floor(6 * scale)
     local vt_x1 = vt_x2 - vt_w
     bar_layout.btn_vol.x1 = vt_x1
@@ -771,17 +786,22 @@ draw_bar = function()
     ass:round_rect_cw(cur_vol_x - v_knob_r, v_knob_cy - v_knob_r, cur_vol_x + v_knob_r, v_knob_cy + v_knob_r, v_knob_r)
     ass:draw_stop()
 
-    local audio_label = cache.audio_label
-    local sub_label   = cache.sub_label
+    local audio_label = is_narrow_bar and truncate_string(cache.audio_label, 12) or cache.audio_label
+    local sub_label   = is_narrow_bar and truncate_string(cache.sub_label, 10) or cache.sub_label
+    local show_sub_btn = not (is_narrow_bar and cache.audio_pinned and cache.sub_label == "Sub Off")
 
-    local sub_btn_w = math.max(math.floor(70 * scale), math.floor((#sub_label * 6.5 + 18) * scale))
-    bar_layout.btn_sub.x2 = vt_x1 - math.floor(10 * scale)
-    bar_layout.btn_sub.x1 = bar_layout.btn_sub.x2 - sub_btn_w
-    bar_layout.btn_sub.y1 = ctrl_y
-    bar_layout.btn_sub.y2 = ctrl_y + ctrl_h
+    local sub_btn_w = show_sub_btn and math.max(math.floor((is_narrow_bar and 52 or 70) * scale), math.floor((#sub_label * 6.2 + 14) * scale)) or 0
+    if show_sub_btn then
+        bar_layout.btn_sub.x2 = vt_x1 - math.floor(8 * scale)
+        bar_layout.btn_sub.x1 = bar_layout.btn_sub.x2 - sub_btn_w
+        bar_layout.btn_sub.y1 = ctrl_y
+        bar_layout.btn_sub.y2 = ctrl_y + ctrl_h
+    else
+        bar_layout.btn_sub = { x1 = 0, y1 = 0, x2 = 0, y2 = 0 }
+    end
 
-    local audio_btn_w = math.max(math.floor(75 * scale), math.floor((#audio_label * 6.5 + 18) * scale))
-    bar_layout.btn_audio.x2 = bar_layout.btn_sub.x1 - math.floor(8 * scale)
+    local audio_btn_w = math.max(math.floor((is_narrow_bar and 52 or 75) * scale), math.floor((#audio_label * 6.2 + 14) * scale))
+    bar_layout.btn_audio.x2 = show_sub_btn and (bar_layout.btn_sub.x1 - math.floor(6 * scale)) or (vt_x1 - math.floor(8 * scale))
     bar_layout.btn_audio.x1 = bar_layout.btn_audio.x2 - audio_btn_w
     bar_layout.btn_audio.y1 = ctrl_y
     bar_layout.btn_audio.y2 = ctrl_y + ctrl_h
@@ -789,9 +809,11 @@ draw_bar = function()
     local sub_btn_col   = point_in_box(mouse_x, mouse_y, bar_layout.btn_sub) and cfg.color_cyan or ((active_menu == "sub") and cfg.color_green or cfg.color_white)
     local audio_btn_col = point_in_box(mouse_x, mouse_y, bar_layout.btn_audio) and cfg.color_cyan or ((active_menu == "audio") and cfg.color_green or cfg.color_white)
 
-    ass:new_event()
-    ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}[%s]",
-        bar_layout.btn_sub.x1 + math.floor(sub_btn_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10 * scale), sub_btn_col, sub_label))
+    if show_sub_btn then
+        ass:new_event()
+        ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}[%s]",
+            bar_layout.btn_sub.x1 + math.floor(sub_btn_w / 2), ctrl_y + math.floor(10 * scale), cfg.font_face, math.floor(10 * scale), sub_btn_col, sub_label))
+    end
 
     ass:new_event()
     ass:append(string.format("{\\an5\\pos(%d,%d)\\fn%s\\b1\\fs%d\\c&H%s&\\bord1\\3c&H000000&\\shad1}%s",
@@ -994,11 +1016,11 @@ draw_bar = function()
         local item_h = math.floor(22 * scale)
         local header_h = math.floor(30 * scale)
         local menu_pad = math.floor(12 * scale)
-        local menu_w = math.floor(340 * scale)
+        local menu_w = math.min(d.w - (margin_x * 2), math.floor(340 * scale))
         local menu_h = header_h + (#track_items * item_h) + (menu_pad * 2)
 
         local anchor_btn = (track_type == "audio") and bar_layout.btn_audio or bar_layout.btn_sub
-        local mx2 = math.min(d.w - margin_x, anchor_btn.x2 + math.floor(110 * scale))
+        local mx2 = math.min(d.w - margin_x, math.max(margin_x + menu_w, anchor_btn.x2 + math.floor(110 * scale)))
         local mx1 = mx2 - menu_w
         local my2 = y1 - math.floor(8 * scale)
         local my1 = my2 - menu_h
@@ -1566,11 +1588,7 @@ mp.observe_property("user-data/audio-player-active", "bool", function(_, active)
     local b = (active == true)
     if b == cache.audio_pinned then return end
     cache.audio_pinned = b
-    if b and not is_osc_suppressed() then
-        show_bar()
-    elseif not b and is_visible and not is_hover_bar and not active_menu then
-        hide_bar()
-    end
+    on_suppress_change()
 end)
 
 mp.register_event("end-file", function()

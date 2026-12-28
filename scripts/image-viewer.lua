@@ -954,7 +954,7 @@ draw_hud = function()
         return
     end
 
-    local d, scale = glass.begin_frame(hud_overlay, cfg)
+    local d, scale = glass.begin_frame(hud_overlay, cfg, { anchor = "top-left", width = 390 })
     if not d then return end
 
     local path     = mp.get_property("path") or ""
@@ -1043,8 +1043,8 @@ draw_hud = function()
         d        = d,
         scale    = scale,
         title    = "IMAGE & EXIF INSPECTOR",
-        subtitle = util.truncate_string(filename, 38),
-        width    = 415,
+        subtitle = util.truncate_string(filename, 34),
+        width    = 390,
         anchor   = "top-left",
         sections = {
             { title = "IMAGE",         items = image_items },
@@ -1424,6 +1424,9 @@ mp.observe_property("user-data/video-monitor-active", "bool", function(_, active
         hide_hud()
     end
 end)
+mp.observe_property("user-data/sound-monitor-active", "bool", request_hud_redraw)
+mp.observe_property("user-data/gpu-monitor-active", "bool", request_hud_redraw)
+mp.observe_property("user-data/playlist-hud-active", "bool", request_hud_redraw)
 
 -- Script Message API (toggle-hflip works on both Videos and Still Images)
 mp.register_script_message("toggle-hflip", toggle_hflip)

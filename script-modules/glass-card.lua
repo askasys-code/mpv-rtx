@@ -9,9 +9,72 @@ local assdraw = require("mp.assdraw")
 
 local M = {}
 
+local function slot_max_width(d, scale, anchor, req_width)
+    local margin_x = math.floor(18 * scale)
+    local min_gap  = math.floor(16 * scale)
+    local full_avail = math.max(120, d.w - (margin_x * 2))
+
+    if (req_width or 368) > 500 then
+        return full_avail
+    end
+
+    local in_audio_player = (mp.get_property_native("user-data/audio-player-active") == true)
+    local has_img   = (mp.get_property_native("user-data/image-hud-active") == true)
+    local has_vid   = (mp.get_property_native("user-data/video-monitor-active") == true)
+    local has_snd   = ((mp.get_property_native("user-data/sound-monitor-active") == true) and not in_audio_player)
+    local has_disc  = (mp.get_property_native("user-data/disc-hud-active") == true)
+    local has_gpu   = (mp.get_property_native("user-data/gpu-monitor-active") == true)
+    local has_pl    = (mp.get_property_native("user-data/playlist-hud-active") == true)
+
+    local has_left   = has_vid or has_img
+    local has_center = has_snd or has_disc
+    local has_right  = has_gpu or has_pl
+
+    local left_req   = has_img and 390 or 368
+    local center_req = has_disc and 450 or 368
+    local right_req  = has_pl and 430 or 368
+
+    local slot3_cap = math.max(120, math.floor((d.w - (margin_x * 2) - (min_gap * 2)) / 3))
+
+    if anchor == "top-center" then
+        if not has_left and not has_right then
+            return full_avail
+        end
+        local left_used  = has_left  and math.min(math.floor(left_req * scale), slot3_cap)  or 0
+        local right_used = has_right and math.min(math.floor(right_req * scale), slot3_cap) or 0
+        local half_w     = math.floor(d.w / 2)
+        local avail_l    = has_left  and (half_w - margin_x - left_used - min_gap)  or (half_w - margin_x)
+        local avail_r    = has_right and (half_w - margin_x - right_used - min_gap) or (half_w - margin_x)
+        return math.max(120, 2 * math.min(avail_l, avail_r))
+    elseif anchor == "top-left" then
+        if has_center then
+            local center_used = math.min(math.floor(center_req * scale), slot3_cap)
+            local center_x1   = math.floor((d.w - center_used) / 2)
+            return math.max(120, center_x1 - min_gap - margin_x)
+        elseif has_right then
+            local right_used = math.min(math.floor(right_req * scale), math.floor((full_avail - min_gap) / 2))
+            return math.max(120, full_avail - right_used - min_gap)
+        end
+        return full_avail
+    elseif anchor == "top-right" then
+        if has_center then
+            local center_used = math.min(math.floor(center_req * scale), slot3_cap)
+            local center_x2   = math.floor((d.w + center_used) / 2)
+            return math.max(120, (d.w - margin_x) - (center_x2 + min_gap))
+        elseif has_left then
+            local left_used = math.min(math.floor(left_req * scale), math.floor((full_avail - min_gap) / 2))
+            return math.max(120, full_avail - left_used - min_gap)
+        end
+        return full_avail
+    end
+
+    return full_avail
+end
+
 -- Reads OSD size, syncs the overlay resolution and returns (d, scale).
--- Returns nil when the OSD is not ready yet.
-function M.begin_frame(overlay, cfg)
+-- Optional fit_spec = { anchor = "top-left"|"top-center"|"top-right", width = N }
+-- prevents horizontal overlap between adjacent cards without shrinking fonts on 16:9.
+function M.begin_frame(overlay, cfg, fit_spec)
     local d = mp.get_property_native("osd-dimensions")
     if not d or d.w == 0 or d.h == 0 then return nil end
 
@@ -19,7 +82,18 @@ function M.begin_frame(overlay, cfg)
     overlay.res_y = d.h
 
     local base_scale = math.max(0.62, math.min(d.h / 1080, d.w / 1440))
-    return d, base_scale * (cfg.ui_scale or 1.0)
+    local scale = base_scale * (cfg.ui_scale or 1.0)
+
+    if fit_spec and fit_spec.anchor then
+        local req_w = fit_spec.width or 368
+        local desired_w = math.floor(req_w * scale)
+        local max_w = slot_max_width(d, scale, fit_spec.anchor, req_w)
+        if max_w > 0 and desired_w > max_w then
+            scale = scale * (max_w / desired_w)
+        end
+    end
+
+    return d, scale
 end
 
 -- Typography & geometric spacing. `o` overrides: header_gap, bottom_pad, pad_x
@@ -39,7 +113,7 @@ function M.metrics(scale, o)
         top_pad       = math.floor(16 * scale),
         header_gap    = math.floor((o.header_gap or 12) * scale),
         bottom_pad    = math.floor((o.bottom_pad or 22) * scale),
-        pad_x         = math.floor((o.pad_x or 18) * scale),
+        pad_x         = math.floor((o.pad_x or 16) * scale),
         indent_x      = math.floor(8 * scale),
     }
 end
@@ -123,11 +197,16 @@ function M.draw(overlay, cfg, spec)
     local header_h = g.title_size + g.subtitle_size + math.floor(8 * scale)
     local sections_h = (#sections * g.section_step) + (math.max(0, #sections - 1) * g.section_gap) + (total_rows * g.row_step)
     local box_h = g.top_pad + header_h + g.header_gap + block_h + sections_h + g.bottom_pad
-    local box_w = math.floor((spec.width or 400) * scale)
-
-    local margin_x = math.floor(24 * scale)
-    local margin_y = math.floor(24 * scale)
+    local req_w = spec.width or 368
+    local box_w = math.floor(req_w * scale)
     local anchor = spec.anchor or "top-left"
+    local max_w = slot_max_width(d, scale, anchor, req_w)
+    if max_w > 0 and box_w > max_w then
+        box_w = max_w
+    end
+
+    local margin_x = math.floor(18 * scale)
+    local margin_y = math.floor(24 * scale)
     local x1, y1
     if anchor == "top-right" then
         x1 = (d.w - margin_x) - box_w

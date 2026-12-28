@@ -223,7 +223,7 @@ local function draw_hud()
         return
     end
 
-    local d, scale = glass.begin_frame(overlay, cfg)
+    local d, scale = glass.begin_frame(overlay, cfg, { anchor = "top-right", width = 368 })
     if not d then return end
 
     -- Temperature dynamic coloring
@@ -289,6 +289,7 @@ local function draw_hud()
         title = "NVIDIA HARDWARE MONITOR",
         subtitle = stats.gpu_name,
         sections = sections,
+        width = 368,
         anchor = "top-right",
     })
 end
@@ -340,3 +341,7 @@ mp.observe_property("pause", "bool", hud.request_redraw)
 mp.observe_property("vf", "native", hud.request_redraw)
 mp.observe_property("glsl-shaders", "native", hud.request_redraw)
 mp.observe_property("scale", "string", hud.request_redraw)
+mp.observe_property("user-data/sound-monitor-active", "bool", hud.request_redraw)
+mp.observe_property("user-data/disc-hud-active", "bool", hud.request_redraw)
+mp.observe_property("user-data/video-monitor-active", "bool", hud.request_redraw)
+mp.observe_property("user-data/image-hud-active", "bool", hud.request_redraw)

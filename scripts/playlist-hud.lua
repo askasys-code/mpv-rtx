@@ -331,10 +331,9 @@ local function draw_hud(snap_to_playing)
         return
     end
 
-    local d, scale = glass.begin_frame(overlay, cfg)
-    if not d then return end
-
     local in_audio = (mp.get_property_native("user-data/audio-player-active") == true)
+    local d, scale = glass.begin_frame(overlay, cfg, (not in_audio) and { anchor = "top-right", width = 430 } or nil)
+    if not d then return end
     local slot = in_audio and parse_audio_slot() or nil
     if slot then
         draw_docked_audio(d, scale, slot, snap_to_playing == true)
@@ -372,7 +371,7 @@ local function draw_hud(snap_to_playing)
         title       = "PLAYLIST",
         subtitle    = subtitle,
         sections    = {},
-        width       = 460,
+        width       = 430,
         anchor      = "top-right",
         bottom_pad  = 16,
         divider_gap = 10,
@@ -478,6 +477,15 @@ mp.observe_property("osd-dimensions", "native", function()
     if is_visible then draw_hud(false) end
 end)
 mp.observe_property("user-data/audio-slot-rect", "string", function()
+    if is_visible then draw_hud(false) end
+end)
+mp.observe_property("user-data/sound-monitor-active", "bool", function()
+    if is_visible then draw_hud(false) end
+end)
+mp.observe_property("user-data/disc-hud-active", "bool", function()
+    if is_visible then draw_hud(false) end
+end)
+mp.observe_property("user-data/video-monitor-active", "bool", function()
     if is_visible then draw_hud(false) end
 end)
 

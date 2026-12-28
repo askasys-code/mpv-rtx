@@ -6,7 +6,7 @@
 -- =========================================================================
 
 local M = {
-    ui_scale        = 1.35,        -- User size multiplier (1.0 = normal, 1.35 = 4K recommended, 1.6 = TV)
+    ui_scale        = 1.55,        -- User size multiplier (1.0 = normal, 1.55 = 1440p/4K recommended, 1.8 = TV)
     font_face       = "IBM Plex Sans JP",
     color_green     = "00E676",    -- NVIDIA Green (Headers, Titles & Active items)
     color_cyan      = "00E5FF",    -- RivaTuner Cyan (Values, Clocks & Badges)

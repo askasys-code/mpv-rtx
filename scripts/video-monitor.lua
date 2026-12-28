@@ -326,7 +326,7 @@ local function draw_hud()
         return
     end
 
-    local d, scale = glass.begin_frame(overlay, cfg)
+    local d, scale = glass.begin_frame(overlay, cfg, { anchor = "top-left", width = 368 })
     if not d then return end
 
     local data = get_diagnostics_data()
@@ -339,8 +339,9 @@ local function draw_hud()
     glass.draw(overlay, cfg, {
         d = d, scale = scale,
         title = "VIDEO MONITOR",
-        subtitle = util.truncate_string(data.filename, 38),
+        subtitle = util.truncate_string(data.filename, 34),
         sections = sections,
+        width = 368,
         anchor = "top-left",
     })
 end
@@ -386,3 +387,7 @@ mp.observe_property("video-out-params", "native", hud.request_redraw)
 mp.observe_property("user-data/downscale-factor", "native", hud.request_redraw)
 mp.observe_property("user-data/av1-fgs-tier", "native", hud.request_redraw)
 mp.observe_property("user-data/film-grain-tag", "native", hud.request_redraw)
+mp.observe_property("user-data/sound-monitor-active", "bool", hud.request_redraw)
+mp.observe_property("user-data/disc-hud-active", "bool", hud.request_redraw)
+mp.observe_property("user-data/gpu-monitor-active", "bool", hud.request_redraw)
+mp.observe_property("user-data/playlist-hud-active", "bool", hud.request_redraw)

@@ -1055,7 +1055,7 @@ draw_hud = function()
         return
     end
 
-    local d, scale = glass.begin_frame(overlay, cfg)
+    local d, scale = glass.begin_frame(overlay, cfg, { anchor = "top-center", width = 450 })
     if not d then return end
 
     local sections, active_kind = build_hud_model()
@@ -1085,7 +1085,7 @@ draw_hud = function()
         title      = "DISC & ISO HUB",
         subtitle   = subtitle,
         sections   = {},
-        width      = 470,
+        width      = 450,
         anchor     = "top-center",
         bottom_pad = 16,
         block      = {
@@ -1270,6 +1270,12 @@ mp.observe_property("user-data/audio-player-active", "bool", function(_, active)
 end)
 
 mp.observe_property("osd-dimensions", "native", function()
+    if hud_visible then draw_hud() end
+end)
+mp.observe_property("user-data/video-monitor-active", "bool", function()
+    if hud_visible then draw_hud() end
+end)
+mp.observe_property("user-data/gpu-monitor-active", "bool", function()
     if hud_visible then draw_hud() end
 end)
 
