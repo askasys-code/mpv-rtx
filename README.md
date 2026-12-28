@@ -107,23 +107,19 @@ Independent aesthetic hardware shaders toggled cleanly via `custom-notify-effect
 | **`F11`** | **Analog VHS** (`VHS.glsl`) | Aged magnetic tape (`MAIN` hook): NTSC YIQ asymmetric bandwidth (~240 TVL luma / ~40 TVL chroma + Y/C lag & 1H droop), VCR EQ overshoot, RF ghost echo, low-frequency YIQ chroma noise + RF snow, thin 1-line oxide dropout specks, and worn borders on all 4 sides (top tension flagging/fraying, bottom head-switching tear, sync-locked ragged left/right edges). |
 | **`F12`** | **Retro Dither** (`RetroDither.glsl`) | Hardware color quantization & exact recursive 8×8 ordered Bayer dither (`MAIN` hook): supports `RGB555` (15-bit), `RGB444` (12-bit), `RGB333` (9-bit), and `RGB222` (6-bit) levels with adaptive virtual grid height (`MaxGridHeight`) and OLED-safe true blacks. |
 
-## 🎵 Studio Audio Player, Playlist & Lyrics (`a`, `c`, `P`, `l`, `L`)
+## 🎵 Studio Audio Player & Lyrics (`a`, `P`, `TAB`)
 
-<img width="3840" height="2160" alt="{A2DC8DDE-38C7-45C5-965E-4BEC96F5138B}" src="https://github.com/user-attachments/assets/54af57b7-0bca-4075-8f7b-d7bce317d91e" />
+<img width="3840" height="2160" alt="audio_player" src="https://github.com/user-attachments/assets/8b628266-b753-4725-b4ea-06a129e0855d" />
 
-Unified audio experience in `sound-monitor.lua` that adapts automatically to the loaded media:
+Unified Spotify-style audio experience (`sound-monitor.lua` + `audio-core.lua` + `audio-lyrics.lua`) that adapts automatically to pure audio and album-art files:
 
-* **Full-Window Audio Player**: opens automatically on pure audio and album-art files, docked seamlessly above the pinned bottom bar (`custom-osc.lua`) with cover art (or vinyl placeholder), 7.1 speaker matrix, signal/stream telemetry, crisp `\bord0\shad0` typography, and self-contained video key/filter protection (including `d`/`D`/`Alt+d`/`u`/`e`).
-* **Permanent 50/50 `PLAYLIST` | `LYRICS` Split Row**:
-  * **Left `PLAYLIST` Card**: always visible, displays strictly files from the current folder (clean filenames, scrollbar, extension & `PLAYING` badges), supports direct **mouse click** (double-click fullscreen safely guarded), **mouse wheel** scrolling, and persistent **keyboard focus** via `P` (`Shift+p` — stays focused across `ENTER` track changes until `P` or `ESC`), plus live `[l] Loop Track` / `[L] Loop Folder` status labels.
-  * **Right `LYRICS` Card**: always visible even when no lyrics are embedded (`No lyrics available`), keeping layout proportions steady across every track.
-* **Zero-Blink Track Transitions**: keeps the Audio Player UI, pinned bottom bar, and playlist focus completely solid across track switches (`end_grace_timer` + transient track-gap guard).
-* **Video Folder Playlist HUD (`P`)**: in Video and Image modes, pressing `P` opens an opaque Dark Glass floating folder playlist card (`playlist-hud.lua`); stock mpv `g-p` (`select-playlist`) is disabled.
-* **Mutually Exclusive Loop Modes (`l` / `L`)**: `l` toggles **Single Track Loop** (`loop-file`), `L` (`Shift+l`) toggles **Folder Playlist Loop** (`loop-playlist`), automatically clearing the other mode.
-* **Live FFT Spectrum Analyzer (`c`)**: zero-stutter single-init `lavfi-complex` `showfreqs` bar analyzer in NVIDIA Green — works reliably **both with and without embedded cover art**, locked strictly inside the `SPECTRUM ANALYZER` card (`keepaspect=true` + `video-aspect-override` + `video-margin-ratio-*`). Pressing `c` toggles visualizer on/off; pressing `a` switches between the Full Player HUD and Ambient Blurred Fullscreen Artwork.
-* **Zero-Dependency Lyrics Engine + Sync Offset (`[` / `]` / `Alt+[`)**: parses embedded tags (`LYRICS`, `SYNCEDLYRICS`, `SYLT`, `USLT`), fast header-seeking binary MP3 ID3v2 `SYLT` frames (skips multi-MB `APIC` cover art frames), and sidecar `.lrc` files — including Enhanced LRC word-by-word karaoke sweep (`<mm:ss.xx>`) at 20 FPS — with live sync offset adjustment (`[` / `]` / `Alt+[`).
-* **Unified Audiophile DSP (`A`, `b`, `B`)**: single-graph `af` pipeline with 85ms skip-debounce for Headphone DSP presets (`A`: 7.1 Spatial Expander, BS2B Crossfeed, Stereo Widener, Night Mode), zero-clipping Bass Boost (`b`: `+4/+7/+10 dB` with headroom attenuation), and native-aware Channel Soloing (`B`, `Ctrl+1-5,0`).
-* **Compact Video HUD (`a`)**: when playing video, pressing `a` toggles the compact top-center Audio Monitor card.
+- **Dual Adaptive Layout (`NOW PLAYING`, `PLAYLIST`, `TELEMETRY`)**: launches automatically in a vertical portrait window (`0.58` aspect) and reflows seamlessly into a 2-column widescreen/fullscreen layout across `1080p`, `1440p`, `4K`, and ultra-wide monitors (`i` / `I` / `n` / `TAB` jump directly to the `TELEMETRY` tab).
+- **Always-On LED-Grid Spectrum & Pixel-Exact Cover Art**: single-init `lavfi-complex` `showfreqs` bar analyzer (`720x1280` canvas) with `flags=lanczos` `1:1` square album cover art (plus a Dark Glass vector vinyl disc fallback and live resolution badge), tracked via `panscan=0` + `osd-dimensions` for pixel-accurate framing without mid-playback rebuilds.
+- **Unified Transport Dock**: interactive seekbar with demuxer cache buffer and hover timestamp tooltip, vector `|<` / Play-Pause / `>|` controls, clickable `LOOP` mode pill (`OFF` / `1` / `ALL`), and volume slider with mute toggle and wheel support.
+- **Zero-Dependency Lyrics Engine (`audio-lyrics.lua`)**: automatically parses embedded tags (`LYRICS`, `SYNCEDLYRICS`, `SYLT`, `USLT`), binary MP3 ID3v2.3/2.4 `SYLT` frames, and sidecar `.lrc` files—including Enhanced LRC word-by-word karaoke sweep (`<mm:ss.xx>`)—while suppressing duplicate native `.lrc` subtitles. Supports live sync offset adjustments (`[` / `]` for `±0.5s`, `Alt+[` to reset).
+- **Audiophile DSP, Bass & Channel Solo (`A`, `b`, `B`, `Ctrl+1-5,0`)**: single-graph `af` pipeline with 85ms skip-debounce for Headphone DSP presets (`A`: 7.1 Spatial Expander, BS2B Crossfeed, Stereo Widener, Night Mode), 5-tier Linkwitz-Riley split-band Bass Boost (`b`: Warmth / Punch / Sub / Max with smart compression & limiter), and clickable/hotkey Channel Soloing (`B`, `Ctrl+1-5,0`) with live 7.1 speaker matrix feedback.
+- **Compact Video HUD (`a`)**: when playing video, pressing `a` toggles the compact top-center Audio Monitor card.
+
 
 ## 🖼️ Image Viewer & EXIF Inspector (`x`)
 
