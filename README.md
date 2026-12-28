@@ -109,7 +109,7 @@ Independent aesthetic hardware shaders toggled cleanly via `custom-notify-effect
 
 ## 🎵 Studio Audio Player & Lyrics (`a`, `P`, `TAB`)
 
-<img width="3840" height="2160" alt="audio_player" src="https://github.com/user-attachments/assets/8b628266-b753-4725-b4ea-06a129e0855d" />
+<img width="3840" height="2160" alt="Untitled-1" src="https://github.com/user-attachments/assets/18a662b2-1b6a-402a-9161-b664493549c6" />
 
 Unified Spotify-style audio experience (`sound-monitor.lua` + `audio-core.lua` + `audio-lyrics.lua`) that adapts automatically to pure audio and album-art files:
 
